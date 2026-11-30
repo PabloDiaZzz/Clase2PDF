@@ -1,6 +1,6 @@
 {
-  "version": "1.9.4",
-  "pipeline_sha256": "add5d565b800d8e0548453ab748ecc685fbb41c06a5c29d0d69913bc2eb17c7d",
+  "version": "1.10.0",
+  "pipeline_sha256": "a8d9b18ef6de922d942fbd3696ad0df53c4b52fd8c73dde660c5ba855fc03807",
   "bat_sha256": "75c8a43caad3b08aa4864b3f415ac10577fa5db1c92e48b0c7c8127e990fd3ed",
   "req_hash": "290b402b91c112a5",
   "requirements": [
@@ -10,5 +10,5 @@
     "pypdf",
     "fpdf2"
   ],
-  "instructions_sha256": "80b59d16dae293c7762791559c85c892cb0ea2e9f91f91516f73767695376993"
+  "instructions_sha256": "a838fd5c52c1bd2321de1a75c707b627f6c7d80a5f6e4b8a8a2df041d0aba302"
 }

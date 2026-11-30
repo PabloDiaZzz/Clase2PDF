@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import base64
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -50,7 +51,7 @@ THEME = Theme(
 )
 console = Console(theme=THEME)
 
-APP_VERSION = "1.9.4"
+APP_VERSION = "1.10.0"
 
 
 def _load_genai():
@@ -87,6 +88,8 @@ RETRY_DELAYS = (5, 10, 15, 20)
 MODELS_CHAIN = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
 VOCAB_MODELS_CHAIN = ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemma-4-31b-it", "gemma-4-26b-a4b-it")
 TRIAGE_MODELS_CHAIN = ("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-3.8-flash")
+DECISION_MODEL = "gemini-decision-1"
+DEFAULT_TRIAGE_THRESHOLD = 0.45
 LARGE_PDF_PAGES = 25
 PDF_CHUNK_PAGES = 25
 MAX_CHUNK_WORDS_SANE = 18000
@@ -258,6 +261,34 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apis", action="store_true", help="Abre el menu interactivo para gestionar claves de API")
     parser.add_argument("--add-api", action="store_true", help="Anade y verifica una nueva clave de API (API 1, API 2, ...)")
     parser.add_argument("--reset-key", action="store_true", help="Borra las claves de API guardadas antes de ejecutar")
+    parser.add_argument("--list-apis", action="store_true", help="Lista las claves de API guardadas (enmascaradas) sin interactuar")
+    parser.add_argument("--add-api-key", default=None, metavar="KEY", help="Anade clave de API sin prompt (usa '-' para leer por stdin)")
+    parser.add_argument("--no-verify-key", action="store_true", help="Omite la comprobacion online al usar --add-api-key")
+    parser.add_argument("--test-apis", action="store_true", help="Comprueba todas las claves de API guardadas y sale")
+    parser.add_argument("--delete-api", type=int, default=None, metavar="SLOT", help="Elimina el slot de API indicado y sale")
+    parser.add_argument("--output-dir", default=None, metavar="DIR", help="Carpeta destino para los PDFs y Markdown generados")
+    parser.add_argument("--audios", nargs="+", default=None, metavar="FILE", help="Lista explicita de archivos de audio a procesar")
+    parser.add_argument("--docs", nargs="+", default=None, metavar="FILE", help="Lista explicita de documentos de contexto (.pdf/.docx)")
+    parser.add_argument("--base-notes", nargs="+", default=None, metavar="FILE", help="Lista explicita de PDFs de apuntes base")
+    parser.add_argument(
+        "--model",
+        default=None,
+        choices=("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
+        help="Modelo principal preferido para transcripcion y sintesis",
+    )
+    parser.add_argument("--max-workers", type=int, default=None, metavar="N", help="Maximo de peticiones API concurrentes (1-6)")
+    parser.add_argument("--chunk-minutes", type=int, default=None, metavar="MIN", help="Duracion de cada bloque de audio en minutos (min 5)")
+    parser.add_argument("--no-decisions", action="store_true", help="Desactiva gemini-decision-1 y usa triaje JSON clasico")
+    parser.add_argument(
+        "--triage-threshold",
+        type=float,
+        default=DEFAULT_TRIAGE_THRESHOLD,
+        metavar="PROB",
+        help="Umbral de probabilidad (0.01-0.99) para gemini-decision-1 (defecto: 0.45)",
+    )
+    parser.add_argument("--progress-jsonl", action="store_true", help="Emite eventos de progreso en vivo (NDJSON) por stderr")
+    parser.add_argument("--no-cleanup", action="store_true", help="Conserva la carpeta temporal .clase_pipeline tras finalizar")
+    parser.add_argument("--force-retranscribe", action="store_true", help="Borra transcripciones y temas en cache antes de ejecutar")
     parser.add_argument("-q", "--quiet", action="store_true", help="Oculta paneles y barras de progreso")
     parser.add_argument("--no-clear", action="store_true", help="No limpia la pantalla al arrancar")
     return parser
@@ -403,6 +434,41 @@ def test_api_key(key: str) -> tuple[bool, str]:
     except Exception as exc:
         msg = (str(exc).splitlines() or ["Error desconocido"])[0].strip()
         return False, msg[:180]
+
+
+def _mask_api_key(key: str) -> str:
+    return f"{key[:4]}...{key[-4:]}" if len(key) >= 10 else "****"
+
+
+def add_api_key_direct(runtime_dir: Path, raw_key: str, verify: bool = True) -> dict:
+    key = _sanitize_api_key(raw_key)
+    if not _is_valid_api_key_format(key):
+        raise _CLIError(
+            code="EMPTY_API_KEY" if not key else "INVALID_API_KEY_FORMAT",
+            message="La clave de API no es valida.",
+            fix="Copia solo la clave (empieza por AQ. o AIza...) sin espacios y vuelve a ejecutar.",
+            exit_code=EXIT_CONFIG,
+            transient=False,
+        )
+    existing = list_saved_api_keys(runtime_dir)
+    for ex_slot, _, ex_key in existing:
+        if ex_key == key:
+            return {"slot": ex_slot, "duplicate": True, "verified": verify, "total_keys": len(existing)}
+    if verify:
+        ok, reason = test_api_key(key)
+        if not ok:
+            raise _CLIError(
+                code="API_KEY_TEST_FAILED",
+                message=f"La clave no paso la prueba: {reason}",
+                fix="Revisa la clave en Google AI Studio y vuelve a intentarlo.",
+                exit_code=EXIT_AUTH,
+                transient=False,
+            )
+    slot = _next_api_slot(runtime_dir)
+    dst = _api_key_path(runtime_dir, slot)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(_dpapi_protect(key.encode("utf-8")))
+    return {"slot": slot, "duplicate": False, "verified": verify, "total_keys": len(existing) + 1}
 
 
 def add_api_key_flow(runtime_dir: Path, non_interactive: bool = False, json_mode: bool = False) -> dict:
@@ -900,15 +966,76 @@ def generate_with_fallback(
     raise RuntimeError("No hay claves o modelos disponibles.")
 
 
+def decisions_with_fallback(
+    pool: ClientPool,
+    input_blocks,
+    questions: dict,
+    label: str,
+    on_status=None,
+    preferred_key_idx: int | None = None,
+):
+    """Evalua preguntas calibradas (0 output tokens) con gemini-decision-1 rotando APIs."""
+    candidates = pool.candidate_indices(DECISION_MODEL, preferred_idx=preferred_key_idx)
+    last_exc = None
+    for c_pos, key_idx in enumerate(candidates):
+        client = pool.get_client(key_idx)
+        decisions_api = getattr(client, "decisions", None)
+        if decisions_api is None:
+            raise RuntimeError("Cliente sin soporte para Decisions API.")
+        try:
+            res = call_with_retry(
+                lambda c=client: c.decisions.create(
+                    model=DECISION_MODEL,
+                    input=input_blocks,
+                    questions=questions,
+                ),
+                f"{label} [{DECISION_MODEL}]",
+                on_status=on_status,
+                retry_rate_limit=(c_pos + 1 >= len(candidates)),
+            )
+            if preferred_key_idx is None:
+                pool.select(key_idx)
+            return getattr(res, "answers", None) or {}
+        except Exception as exc:
+            last_exc = exc
+            kind = _classify_error(exc)
+            if kind in ("fatal", "model_not_found", "server_busy"):
+                raise
+            if kind == "auth_error":
+                pool.mark_invalid(key_idx)
+            elif kind == "quota_daily":
+                pool.mark_exhausted(key_idx, DECISION_MODEL)
+            if c_pos + 1 < len(candidates):
+                if preferred_key_idx is None:
+                    pool.select(candidates[c_pos + 1])
+                msg = "[warn]Cambiando de clave...[/]"
+                if on_status:
+                    on_status(msg)
+                else:
+                    console.print(f"  -> {label}: {msg}")
+                continue
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("No hay claves disponibles para Decisions API.")
+
+
 class PipelineUI:
     """Tabla de estado en vivo + barra de progreso unificada sin scroll spam."""
 
-    def __init__(self, target_console: Console):
+    @staticmethod
+    def _strip_rich(s: str) -> str:
+        return re.sub(r"\[(?:/|/?[a-zA-Z_][a-zA-Z0-9_ ]*)\]", "", s)
+
+    def __init__(self, target_console: Console, jsonl_stream=None):
         self.console = target_console
         self._lock = threading.Lock()
         self._rows: list[list[str]] = []
         self._index: dict[str, int] = {}
         self._live: Live | None = None
+        self._jsonl = jsonl_stream
+        self._prog_desc = "Preparando..."
+        self._prog_total = 1
+        self._prog_completed = 0
         self.progress = Progress(
             SpinnerColumn(),
             TextColumn("[accent]{task.description}[/]"),
@@ -920,6 +1047,14 @@ class PipelineUI:
         )
         self.task_id = self.progress.add_task("Preparando...", total=1)
 
+    def _emit_jsonl(self, payload: dict):
+        if self._jsonl is not None:
+            try:
+                self._jsonl.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                self._jsonl.flush()
+            except Exception:
+                pass
+
     def attach_live(self, live: Live):
         with self._lock:
             self._live = live
@@ -929,6 +1064,13 @@ class PipelineUI:
             if key not in self._index:
                 self._index[key] = len(self._rows)
                 self._rows.append([key, label, status, detail])
+                self._emit_jsonl({
+                    "event": "row",
+                    "key": key,
+                    "label": self._strip_rich(label),
+                    "status": self._strip_rich(status),
+                    "detail": self._strip_rich(detail),
+                })
             if self._live:
                 self._live.update(self._build_renderable())
 
@@ -940,6 +1082,13 @@ class PipelineUI:
                     self._rows[pos][2] = status
                 if detail is not None:
                     self._rows[pos][3] = detail
+                self._emit_jsonl({
+                    "event": "row",
+                    "key": key,
+                    "label": self._strip_rich(self._rows[pos][1]),
+                    "status": self._strip_rich(self._rows[pos][2]),
+                    "detail": self._strip_rich(self._rows[pos][3]),
+                })
             if self._live:
                 self._live.update(self._build_renderable())
 
@@ -948,14 +1097,24 @@ class PipelineUI:
             kwargs = {}
             if description is not None:
                 kwargs["description"] = description
+                self._prog_desc = description
             if total is not None:
                 kwargs["total"] = total
+                self._prog_total = total
             if completed is not None:
                 kwargs["completed"] = completed
+                self._prog_completed = completed
             if kwargs:
                 self.progress.update(self.task_id, **kwargs)
             if advance:
                 self.progress.advance(self.task_id, advance)
+                self._prog_completed += advance
+            self._emit_jsonl({
+                "event": "progress",
+                "description": self._strip_rich(self._prog_desc),
+                "completed": self._prog_completed,
+                "total": self._prog_total,
+            })
             if self._live:
                 self._live.update(self._build_renderable())
 
@@ -1395,6 +1554,8 @@ def select_and_slice_docs(
     pipe_dir: Path,
     ui: PipelineUI,
     row_key: str = "triage",
+    use_decisions: bool = True,
+    decision_threshold: float = DEFAULT_TRIAGE_THRESHOLD,
 ) -> tuple[list[Path], str, list[str]]:
     """Filtra documentos relevantes (si hay >=2) y acota PDFs grandes por rango exacto de paginas con modelo ligero (0% resumen)."""
     if not docs:
@@ -1434,28 +1595,77 @@ def select_and_slice_docs(
                     if len(pgs) <= LARGE_PDF_PAGES:
                         small_scanned.append(d)
 
-        filter_prompt = (
-            "Tienes una transcripcion de clase y varios documentos de la carpeta.\n"
-            "Elige UNICAMENTE los archivos cuyo tema tenga relacion directa o continuidad con la transcripcion.\n"
-            'Devuelve SOLO JSON valido con este formato exacto: {"relevant": ["nombre1.pdf"]}\n\n'
-            f"TRANSCRIPCION (muestra):\n{tx_sample}\n\n"
-            "DOCUMENTOS DISPONIBLES:\n" + "\n\n".join(catalog_parts)
-        )
-        resp, m_name = generate_with_fallback(
-            pool,
-            filter_prompt,
-            None,
-            "Triaje",
-            on_status=lambda msg: ui.update_row(row_key, msg),
-            file_paths=small_scanned or None,
-            models_chain=TRIAGE_MODELS_CHAIN,
-        )
-        if m_name not in used_models:
-            used_models.append(m_name)
-        parsed = _extract_json_object(resp.text or "")
-        if parsed and isinstance(parsed.get("relevant"), list):
-            wanted = {str(x).strip().lower() for x in parsed["relevant"]}
-            selected = [d for d in docs if d.name.lower() in wanted]
+        decided = False
+        if use_decisions:
+            try:
+                dec_input: list[dict] = [
+                    {
+                        "type": "text",
+                        "text": f"TRANSCRIPCION (muestra):\n{tx_sample}\n\nDOCUMENTOS DISPONIBLES:\n" + "\n\n".join(catalog_parts),
+                    }
+                ]
+                inline_bytes = 0
+                for sd in small_scanned:
+                    raw_pdf = sd.read_bytes()
+                    if inline_bytes + len(raw_pdf) <= 40 * 1024 * 1024:
+                        dec_input.append({
+                            "type": "document",
+                            "data": base64.b64encode(raw_pdf).decode("ascii"),
+                            "mime_type": "application/pdf",
+                        })
+                        inline_bytes += len(raw_pdf)
+                dec_questions = {
+                    f"doc_{idx}": {
+                        "type": "noul",
+                        "instructions": f'¿El documento "{d.name}" tiene relacion directa o continuidad tematica con la transcripcion de esta clase?',
+                        "criteria": {
+                            "true_description": "Trata el mismo tema, continua el temario o aporta definiciones o diapositivas de lo explicado.",
+                            "false_description": "Pertenece a otra asignatura o a un tema distinto sin relacion directa.",
+                        },
+                    }
+                    for idx, d in enumerate(docs)
+                }
+                answers = decisions_with_fallback(
+                    pool,
+                    dec_input,
+                    dec_questions,
+                    "Triaje",
+                    on_status=lambda msg: ui.update_row(row_key, msg),
+                )
+                if isinstance(answers, dict) and answers:
+                    selected = [
+                        d for idx, d in enumerate(docs)
+                        if float(getattr(answers.get(f"doc_{idx}"), "noul", 0.0)) >= decision_threshold
+                    ]
+                    if DECISION_MODEL not in used_models:
+                        used_models.append(DECISION_MODEL)
+                    decided = True
+            except Exception:
+                decided = False
+
+        if not decided:
+            filter_prompt = (
+                "Tienes una transcripcion de clase y varios documentos de la carpeta.\n"
+                "Elige UNICAMENTE los archivos cuyo tema tenga relacion directa o continuidad con la transcripcion.\n"
+                'Devuelve SOLO JSON valido con este formato exacto: {"relevant": ["nombre1.pdf"]}\n\n'
+                f"TRANSCRIPCION (muestra):\n{tx_sample}\n\n"
+                "DOCUMENTOS DISPONIBLES:\n" + "\n\n".join(catalog_parts)
+            )
+            resp, m_name = generate_with_fallback(
+                pool,
+                filter_prompt,
+                None,
+                "Triaje",
+                on_status=lambda msg: ui.update_row(row_key, msg),
+                file_paths=small_scanned or None,
+                models_chain=TRIAGE_MODELS_CHAIN,
+            )
+            if m_name not in used_models:
+                used_models.append(m_name)
+            parsed = _extract_json_object(resp.text or "")
+            if parsed and isinstance(parsed.get("relevant"), list):
+                wanted = {str(x).strip().lower() for x in parsed["relevant"]}
+                selected = [d for d in docs if d.name.lower() in wanted]
 
     # 2. Acotado literal por rangos de paginas en PDFs grandes (> LARGE_PDF_PAGES)
     slices_dir = pipe_dir / "slices"
@@ -1506,25 +1716,57 @@ def select_and_slice_docs(
             parts = split_pdf_into_chunks(d, PDF_CHUNK_PAGES, slices_dir)
             kept_ranges: list[tuple[int, int]] = []
             for p_start, p_end, part_path in parts:
-                chunk_prompt = (
-                    f'Bloque de paginas {p_start}-{p_end} de "{d.name}". '
-                    '¿Tiene relacion con esta transcripcion? Responde SOLO JSON: {"relevant": true} o {"relevant": false}.\n\n'
-                    f"TRANSCRIPCION (muestra):\n{tx_sample}"
-                )
-                resp, m_name = generate_with_fallback(
-                    pool,
-                    chunk_prompt,
-                    None,
-                    f"Triaje {d.name}",
-                    on_status=lambda msg: ui.update_row(row_key, msg),
-                    file_paths=[part_path],
-                    models_chain=TRIAGE_MODELS_CHAIN,
-                )
-                if m_name not in used_models:
-                    used_models.append(m_name)
-                parsed = _extract_json_object(resp.text or "")
-                if parsed is None or parsed.get("relevant") is True:
-                    kept_ranges.append((p_start, p_end))
+                chunk_decided = False
+                if use_decisions and part_path.stat().st_size <= 45 * 1024 * 1024:
+                    try:
+                        chunk_b64 = base64.b64encode(part_path.read_bytes()).decode("ascii")
+                        c_answers = decisions_with_fallback(
+                            pool,
+                            [
+                                {"type": "text", "text": f"TRANSCRIPCION (muestra):\n{tx_sample}"},
+                                {"type": "document", "data": chunk_b64, "mime_type": "application/pdf"},
+                            ],
+                            {
+                                "is_relevant": {
+                                    "type": "noul",
+                                    "instructions": f'¿Las paginas {p_start}-{p_end} de "{d.name}" tienen relacion con esta transcripcion?',
+                                    "criteria": {
+                                        "true_description": "Contiene el tema, conceptos, graficos o diapositivas explicadas en la transcripcion.",
+                                        "false_description": "Pertenece a otro tema distinto sin relacion con la clase.",
+                                    },
+                                }
+                            },
+                            f"Triaje {d.name}",
+                            on_status=lambda msg: ui.update_row(row_key, msg),
+                        )
+                        if isinstance(c_answers, dict) and "is_relevant" in c_answers:
+                            if float(getattr(c_answers["is_relevant"], "noul", 1.0)) >= decision_threshold:
+                                kept_ranges.append((p_start, p_end))
+                            if DECISION_MODEL not in used_models:
+                                used_models.append(DECISION_MODEL)
+                            chunk_decided = True
+                    except Exception:
+                        chunk_decided = False
+                if not chunk_decided:
+                    chunk_prompt = (
+                        f'Bloque de paginas {p_start}-{p_end} de "{d.name}". '
+                        '¿Tiene relacion con esta transcripcion? Responde SOLO JSON: {"relevant": true} o {"relevant": false}.\n\n'
+                        f"TRANSCRIPCION (muestra):\n{tx_sample}"
+                    )
+                    resp, m_name = generate_with_fallback(
+                        pool,
+                        chunk_prompt,
+                        None,
+                        f"Triaje {d.name}",
+                        on_status=lambda msg: ui.update_row(row_key, msg),
+                        file_paths=[part_path],
+                        models_chain=TRIAGE_MODELS_CHAIN,
+                    )
+                    if m_name not in used_models:
+                        used_models.append(m_name)
+                    parsed = _extract_json_object(resp.text or "")
+                    if parsed is None or parsed.get("relevant") is True:
+                        kept_ranges.append((p_start, p_end))
             if kept_ranges:
                 merged_ranges = parse_page_ranges([[a, b] for a, b in kept_ranges], len(pgs))
                 sliced_path = slices_dir / f"{d.stem}_acotado.pdf"
@@ -3043,7 +3285,7 @@ def run_debug_demo(root_dir: Path):
 
 
 def main():
-    global console
+    global console, MODELS_CHAIN, MAX_CONCURRENT_API_WORKERS, CHUNK_SECONDS
     t0 = time.time()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)
@@ -3060,6 +3302,28 @@ def main():
 
     if is_tty and not args.no_clear and not args.quiet and not args.json_out:
         console.clear()
+
+    if not (0.01 <= args.triage_threshold <= 0.99):
+        emit_error(
+            _CLIError("INVALID_ARGUMENT", "--triage-threshold debe estar entre 0.01 y 0.99.", "Usa un valor como 0.45.", EXIT_USAGE),
+            args.json_out,
+            console,
+        )
+        sys.exit(EXIT_USAGE)
+    if args.max_workers is not None and not (1 <= args.max_workers <= 6):
+        emit_error(
+            _CLIError("INVALID_ARGUMENT", "--max-workers debe estar entre 1 y 6.", "Usa un numero entre 1 y 6.", EXIT_USAGE),
+            args.json_out,
+            console,
+        )
+        sys.exit(EXIT_USAGE)
+    if args.chunk_minutes is not None and args.chunk_minutes < 5:
+        emit_error(
+            _CLIError("INVALID_ARGUMENT", "--chunk-minutes debe ser al menos 5.", "Usa 5 o mas minutos.", EXIT_USAGE),
+            args.json_out,
+            console,
+        )
+        sys.exit(EXIT_USAGE)
 
     root_dir = Path(args.carpeta).resolve() if args.carpeta else Path.cwd()
     if not root_dir.is_dir():
@@ -3087,6 +3351,73 @@ def main():
         _clear_saved_api_keys(runtime_dir, pipe_dir)
         if not args.json_out:
             console.print("[ok]✓[/] Claves de API borradas.")
+
+    if args.list_apis:
+        saved = list_saved_api_keys(runtime_dir)
+        items = [{"slot": s, "masked": _mask_api_key(k)} for s, _, k in saved]
+        if args.json_out:
+            emit_json("ok", data={"keys": items, "total_keys": len(items)}, warnings=[])
+        elif not items:
+            console.print("[muted]No hay claves de API guardadas.[/]")
+        else:
+            for item in items:
+                console.print(f"API {item['slot']}: {item['masked']}")
+        sys.exit(EXIT_OK)
+
+    if args.add_api_key is not None:
+        raw_k = sys.stdin.read() if args.add_api_key == "-" else args.add_api_key
+        try:
+            res = add_api_key_direct(runtime_dir, raw_k, verify=not args.no_verify_key)
+        except _CLIError as err:
+            emit_error(err, args.json_out, console)
+            sys.exit(err.exit_code)
+        if args.json_out:
+            emit_json("ok", data=res, warnings=[])
+        else:
+            console.print(f"[ok]✓[/] API {res['slot']} guardada (total: {res['total_keys']}).")
+        sys.exit(EXIT_OK)
+
+    if args.test_apis:
+        saved = list_saved_api_keys(runtime_dir)
+        if not saved:
+            emit_error(
+                _CLIError("MISSING_API_KEY", "No hay claves de API guardadas.", "Usa --add-api-key o --add-api.", EXIT_CONFIG),
+                args.json_out,
+                console,
+            )
+            sys.exit(EXIT_CONFIG)
+        results_api = []
+        ok_count = 0
+        for slot, _, k in saved:
+            ok, reason = test_api_key(k)
+            if ok:
+                ok_count += 1
+            results_api.append({"slot": slot, "masked": _mask_api_key(k), "ok": ok, "error": reason})
+            if not args.json_out:
+                if ok:
+                    console.print(f"[ok]✓[/] API {slot} ({_mask_api_key(k)}): OK")
+                else:
+                    console.print(f"[err]✗[/] API {slot} ({_mask_api_key(k)}): {escape(reason)}")
+        if args.json_out:
+            emit_json("ok" if ok_count else "error", data={"results": results_api, "valid_count": ok_count}, warnings=[])
+        sys.exit(EXIT_OK if ok_count else EXIT_AUTH)
+
+    if args.delete_api is not None:
+        saved = list_saved_api_keys(runtime_dir)
+        match_slot = next(((s, p) for s, p, _ in saved if s == args.delete_api), None)
+        if match_slot is None:
+            emit_error(
+                _CLIError("API_SLOT_NOT_FOUND", f"No existe la API {args.delete_api}.", "Usa --list-apis para ver los slots disponibles.", EXIT_NOT_FOUND),
+                args.json_out,
+                console,
+            )
+            sys.exit(EXIT_NOT_FOUND)
+        match_slot[1].unlink(missing_ok=True)
+        if args.json_out:
+            emit_json("ok", data={"deleted_slot": args.delete_api, "remaining_keys": len(saved) - 1}, warnings=[])
+        else:
+            console.print(f"[ok]✓[/] API {args.delete_api} eliminada.")
+        sys.exit(EXIT_OK)
 
     if args.add_api:
         non_interactive = (not sys.stdin.isatty()) or bool(os.environ.get("CI"))
@@ -3116,21 +3447,59 @@ def main():
         manage_api_keys_menu(runtime_dir, pipe_dir)
         sys.exit(EXIT_OK)
 
-    audios = sorted(
-        [p for p in root_dir.iterdir() if p.is_file() and not p.name.startswith(("~$", ".")) and p.suffix.lower() in AUDIO_EXTS],
-        key=natural_key,
-    )
-    base_notes = sorted(
-        [p for p in root_dir.iterdir() if not p.name.startswith(("~$", ".")) and is_base_notes_pdf(p)],
-        key=natural_key,
-    )
-    docs = sorted(
-        [
-            p for p in root_dir.iterdir()
-            if p.is_file() and not p.name.startswith(("~$", ".")) and p.suffix.lower() in DOC_EXTS and not is_base_notes_pdf(p)
-        ],
-        key=natural_key,
-    )
+    if args.model:
+        MODELS_CHAIN = (args.model, *[m for m in MODELS_CHAIN if m != args.model])
+    if args.max_workers is not None:
+        MAX_CONCURRENT_API_WORKERS = args.max_workers
+    if args.chunk_minutes is not None:
+        CHUNK_SECONDS = args.chunk_minutes * 60
+
+    output_dir = Path(args.output_dir).resolve() if args.output_dir else root_dir
+
+    def _resolve_explicit_files(raw_list: list[str], label_err: str) -> list[Path]:
+        out_p: list[Path] = []
+        for item in raw_list:
+            p = Path(item)
+            if not p.is_absolute():
+                p = (root_dir / p).resolve()
+            else:
+                p = p.resolve()
+            if not p.is_file():
+                emit_error(
+                    _CLIError("INVALID_FILE", f"No existe el archivo ({label_err}): {item}", "Verifica la ruta del archivo.", EXIT_NOT_FOUND),
+                    args.json_out,
+                    console,
+                )
+                sys.exit(EXIT_NOT_FOUND)
+            out_p.append(p)
+        return out_p
+
+    if args.audios is not None:
+        audios = _resolve_explicit_files(args.audios, "audio")
+    else:
+        audios = sorted(
+            [p for p in root_dir.iterdir() if p.is_file() and not p.name.startswith(("~$", ".")) and p.suffix.lower() in AUDIO_EXTS],
+            key=natural_key,
+        )
+
+    if args.base_notes is not None:
+        base_notes = _resolve_explicit_files(args.base_notes, "base-notes")
+    else:
+        base_notes = sorted(
+            [p for p in root_dir.iterdir() if not p.name.startswith(("~$", ".")) and is_base_notes_pdf(p)],
+            key=natural_key,
+        )
+
+    if args.docs is not None:
+        docs = _resolve_explicit_files(args.docs, "docs")
+    else:
+        docs = sorted(
+            [
+                p for p in root_dir.iterdir()
+                if p.is_file() and not p.name.startswith(("~$", ".")) and p.suffix.lower() in DOC_EXTS and not is_base_notes_pdf(p)
+            ],
+            key=natural_key,
+        )
     context_docs = docs + base_notes
 
     if args.reset_key and not audios:
@@ -3160,6 +3529,7 @@ def main():
                 data={
                     "dry_run": True,
                     "folder": str(root_dir),
+                    "output_dir": str(output_dir),
                     "audios": [{"name": a.name, "size_bytes": a.stat().st_size} for a in audios],
                     "base_notes": [{"name": b.name, "size_bytes": b.stat().st_size} for b in base_notes],
                     "docs": [{"name": d.name, "size_bytes": d.stat().st_size} for d in docs],
@@ -3196,8 +3566,11 @@ def main():
         _hide_dir_windows(pipe_dir)
 
         pool = ClientPool(api_keys)
+        if args.force_retranscribe:
+            for sub_clear in ("transcripts", "topics"):
+                shutil.rmtree(pipe_dir / sub_clear, ignore_errors=True)
 
-        ui = PipelineUI(console)
+        ui = PipelineUI(console, jsonl_stream=(sys.stderr if args.progress_jsonl else None))
         if context_docs:
             ui.add_row("vocab", "Apuntes")
         for idx, audio in enumerate(audios, 1):
@@ -3267,7 +3640,14 @@ def main():
                 triage_infos: list[str] = []
                 if need_base_triage:
                     selected_base, b_info, b_models = select_and_slice_docs(
-                        pool, base_notes, transcripts, pipe_dir, ui, row_key="triage"
+                        pool,
+                        base_notes,
+                        transcripts,
+                        pipe_dir,
+                        ui,
+                        row_key="triage",
+                        use_decisions=not args.no_decisions,
+                        decision_threshold=args.triage_threshold,
                     )
                     if b_info:
                         triage_infos.append(b_info)
@@ -3276,7 +3656,14 @@ def main():
                             models_used.append(m)
                 if need_guide_triage:
                     selected_guides, g_info, g_models = select_and_slice_docs(
-                        pool, docs, transcripts, pipe_dir, ui, row_key="triage"
+                        pool,
+                        docs,
+                        transcripts,
+                        pipe_dir,
+                        ui,
+                        row_key="triage",
+                        use_decisions=not args.no_decisions,
+                        decision_threshold=args.triage_threshold,
                     )
                     if g_info:
                         triage_infos.append(g_info)
@@ -3456,13 +3843,14 @@ def main():
             synthesized = [item for item in synthesized_slots if item is not None]
 
             ui.set_progress(description=f"Paso {3 + step_off}/{total_steps} · Creando PDF...", advance=1)
+            output_dir.mkdir(parents=True, exist_ok=True)
             generated_pdfs: list[Path] = []
             for j_idx, (job, md_text) in enumerate(synthesized, 1):
                 if len(synthesized) > 1 and job["title"]:
                     base_name = derive_subject_slug(f"# {job['title']}", fallback_name)
                 else:
                     base_name = derive_subject_slug(md_text, job["title"] or fallback_name)
-                pdf_out = unique_output_path(root_dir / f"{out_prefix}{base_name}.pdf")
+                pdf_out = unique_output_path(output_dir / f"{out_prefix}{base_name}.pdf")
                 ui.update_row("pdf", "[accent]Creando PDF...[/]", f"{j_idx}/{len(synthesized)}" if len(synthesized) > 1 else "")
                 export_pdf(md_text, pipe_dir, pdf_out)
                 if args.keep_md:
@@ -3474,7 +3862,8 @@ def main():
             ui.update_row("pdf", "[ok]✓ Listo[/]", pdf_info)
             ui.set_progress(description="Terminado", advance=1)
 
-        cleanup_intermediate(pipe_dir)
+        if not args.no_cleanup:
+            cleanup_intermediate(pipe_dir)
         elapsed = time.time() - t0
         if args.json_out:
             emit_json(
@@ -3482,6 +3871,7 @@ def main():
                 data={
                     "pdf": str(generated_pdfs[0]),
                     "pdfs": [str(p) for p in generated_pdfs],
+                    "output_dir": str(output_dir),
                     "mode": output_mode,
                     "size_bytes": sum(p.stat().st_size for p in generated_pdfs),
                     "audios": len(audios),

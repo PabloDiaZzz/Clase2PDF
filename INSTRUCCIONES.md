@@ -118,6 +118,23 @@ Detalle de cada fase:
 | `--apis` | Abre el menú interactivo para ver, añadir, probar o borrar API Keys. |
 | `--add-api` | Añade y verifica una nueva API Key (`API 1`, `API 2`, ...). |
 | `--reset-key` | Borra todas las API Keys guardadas antes de ejecutar. |
+| `--list-apis` | Lista los slots guardados (enmascarados) sin menú interactivo. |
+| `--add-api-key KEY` | Añade clave sin prompt interactivo (usa `-` para leer desde `stdin`). |
+| `--no-verify-key` | Omite la prueba online al usar `--add-api-key`. |
+| `--test-apis` | Comprueba todas las APIs guardadas sin abrir menú. |
+| `--delete-api SLOT` | Elimina el slot de API indicado (`1`, `2`, ...) y sale. |
+| `--output-dir DIR` | Carpeta destino para los PDFs y `.md` generados. |
+| `--audios FILE ...` | Lista explícita de audios a procesar (en vez de escanear la carpeta). |
+| `--docs FILE ...` | Lista explícita de documentos de contexto (`.pdf`/`.docx`). |
+| `--base-notes FILE ...` | Lista explícita de PDFs de apuntes base. |
+| `--model MODEL` | Modelo principal preferido (`gemini-4-hydrogen`, `gemini-3.8-flash`, etc.). |
+| `--max-workers N` | Máximo de peticiones API en paralelo (`1`–`6`). |
+| `--chunk-minutes MIN` | Duración de cada bloque de audio en minutos (mínimo `5`, defecto `45`). |
+| `--no-decisions` | Desactiva `gemini-decision-1` en el triaje y usa el método JSON clásico. |
+| `--triage-threshold PROB` | Umbral de probabilidad (`0.01`–`0.99`, defecto `0.45`) para `gemini-decision-1`. |
+| `--progress-jsonl` | Emite eventos de progreso en vivo (NDJSON) por `stderr` para UIs como Electron. |
+| `--no-cleanup` | Conserva la carpeta temporal `.clase_pipeline\` al terminar. |
+| `--force-retranscribe` | Borra transcripciones y temas en caché antes de ejecutar. |
 | `--dry-run` | Muestra qué audios/documentos detecta y qué haría, sin gastar API. |
 | `--debug` | Simula todas las fases sin llamar a Gemini ni escribir archivos. |
 | `--json` | Devuelve el resultado estructurado en JSON por `stdout`. |
@@ -139,6 +156,15 @@ Detalle de cada fase:
 
 # Ejecutar en modo silencioso con salida JSON (útil para automatizaciones)
 .\procesar_clase.bat "D:\Clases\Historia" --mode apuntes -q --json
+
+# Modo Electron / headless completo (progreso NDJSON en stderr, resultado JSON en stdout)
+.\procesar_clase.bat "D:\Clases\Quimica" --mode apuntes --output-dir "D:\PDFs" --progress-jsonl --json -q
+
+# Gestión de claves sin interacción (para Electron)
+.\procesar_clase.bat --list-apis --json
+echo AQ.TuClaveAqui | .\procesar_clase.bat --add-api-key - --json
+.\procesar_clase.bat --test-apis --json
+.\procesar_clase.bat --delete-api 2 --json
 ```
 
 ---

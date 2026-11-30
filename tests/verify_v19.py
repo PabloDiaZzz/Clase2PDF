@@ -157,7 +157,7 @@ try:
     try:
         r_up = subprocess.run(["cmd", "/c", str(bat_copy), "--version"], capture_output=True, text=True, encoding="utf-8", env=test_env)
         assert r_up.returncode == 0, f"Auto-update failed: {r_up.returncode} {r_up.stdout} {r_up.stderr}"
-        assert "Clase2PDF 1.9.4" in r_up.stdout
+        assert "Clase2PDF 1.10.0" in r_up.stdout
         assert (rt_dir / "pipeline.py").exists() and (rt_dir / ".pipe_hash").exists()
         assert (tmp_root / "INSTRUCCIONES.md").exists() and not (rt_dir / "INSTRUCCIONES.md").exists()
     finally:
@@ -166,7 +166,7 @@ try:
 
     # Offline fallback after server stopped (pipeline.py already cached)
     r_off = subprocess.run(["cmd", "/c", str(bat_copy), "--version"], capture_output=True, text=True, encoding="utf-8", env=test_env)
-    assert r_off.returncode == 0 and "Clase2PDF 1.9.4" in r_off.stdout, f"Offline fallback failed: {r_off.returncode} {r_off.stderr}"
+    assert r_off.returncode == 0 and "Clase2PDF 1.10.0" in r_off.stdout, f"Offline fallback failed: {r_off.returncode} {r_off.stderr}"
 
     # 6. v1.9.1: repetition-loop cleaner
     w_loop = "Inicio de clase. " + ("silencio " * 12) + "Fin."
@@ -396,6 +396,70 @@ try:
     num_sentence = "El presupuesto es de 1000000000000 euros en total."
     num_clean, num_drop = pipeline._clean_repetition_loops(num_sentence)
     assert num_clean == num_sentence and num_drop == 0, (num_clean, num_drop)
+
+    # 22. v1.10.0: select_and_slice_docs uses gemini-decision-1 and falls back cleanly on error
+    import io
+    dec_dir = tmp_root / "dec_test"
+    dec_dir.mkdir(parents=True, exist_ok=True)
+    (dec_dir / "tema_ok.docx").write_bytes(b"PK")
+    (dec_dir / "otro_tema.docx").write_bytes(b"PK")
+    for fn_d, txt_d in (("tema_ok.docx", "Bases de datos"), ("otro_tema.docx", "Historia")):
+        with zipfile.ZipFile(dec_dir / fn_d, "w") as zf:
+            zf.writestr("word/document.xml", f'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{txt_d}</w:t></w:r></w:p></w:body></w:document>')
+
+    class _FakeDecisions:
+        def create(self, model, input, questions):
+            assert model == "gemini-decision-1"
+            return type("DecResp", (), {
+                "answers": {
+                    "doc_0": type("Ans", (), {"noul": 0.92, "confidence": 0.92})(),
+                    "doc_1": type("Ans", (), {"noul": 0.10, "confidence": 0.90})(),
+                }
+            })()
+    pool_dec = pipeline.ClientPool(
+        [(1, "AIzaSyKeyOne000000001")],
+        client_factory=lambda k: type("C", (), {"decisions": _FakeDecisions(), "models": _FakeModels("API1", "ok")})(),
+    )
+    sel_dec, _, dec_models = pipeline.select_and_slice_docs(
+        pool_dec, [dec_dir / "tema_ok.docx", dec_dir / "otro_tema.docx"], ["clase de bases de datos"], dec_dir, ui
+    )
+    assert [p.name for p in sel_dec] == ["tema_ok.docx"] and dec_models == ["gemini-decision-1"], (sel_dec, dec_models)
+
+    class _FailDecisions:
+        def create(self, **kw):
+            raise RuntimeError("503 UNAVAILABLE")
+    orig_gwf6 = pipeline.generate_with_fallback
+    try:
+        pipeline.generate_with_fallback = lambda *a, **kw: (type("R", (), {"text": '{"relevant": ["otro_tema.docx"]}'})(), "gemini-3.6-flash")
+        pool_dec_fb = pipeline.ClientPool(
+            [(1, "AIzaSyKeyOne000000001")],
+            client_factory=lambda k: type("C", (), {"decisions": _FailDecisions()})(),
+        )
+        sel_fb, _, fb_models = pipeline.select_and_slice_docs(
+            pool_dec_fb, [dec_dir / "tema_ok.docx", dec_dir / "otro_tema.docx"], ["clase historia"], dec_dir, ui
+        )
+        assert [p.name for p in sel_fb] == ["otro_tema.docx"] and fb_models == ["gemini-3.6-flash"], (sel_fb, fb_models)
+    finally:
+        pipeline.generate_with_fallback = orig_gwf6
+
+    # 23. v1.10.0: PipelineUI --progress-jsonl emits clean NDJSON without Rich tags
+    jsonl_buf = io.StringIO()
+    ui_jsonl = pipeline.PipelineUI(Console(quiet=True), jsonl_stream=jsonl_buf)
+    ui_jsonl.add_row("r1", "[accent]Tarea[/]", "[muted]Pendiente[/]")
+    ui_jsonl.update_row("r1", "[ok]Listo[/]", "10 KB")
+    ui_jsonl.set_progress(description="[accent]Paso 1/2[/]", total=2, advance=1)
+    evts = [json.loads(ln) for ln in jsonl_buf.getvalue().splitlines() if ln.strip()]
+    assert len(evts) == 3 and evts[0]["event"] == "row" and evts[1]["status"] == "Listo"
+    assert evts[2]["event"] == "progress" and evts[2]["description"] == "Paso 1/2" and evts[2]["completed"] == 1
+
+    # 24. v1.10.0: add_api_key_direct + _mask_api_key
+    assert pipeline._mask_api_key("AQ.Ab8RN6123456789XYZ") == "AQ.A...9XYZ"
+    rt_direct = tmp_root / "rt_direct"
+    rt_direct.mkdir(parents=True, exist_ok=True)
+    r_add1 = pipeline.add_api_key_direct(rt_direct, "AQ.TestKeyDirect00000001", verify=False)
+    assert r_add1 == {"slot": 1, "duplicate": False, "verified": False, "total_keys": 1}
+    r_add_dup = pipeline.add_api_key_direct(rt_direct, "AQ.TestKeyDirect00000001", verify=False)
+    assert r_add_dup["duplicate"] is True and r_add_dup["slot"] == 1
 
     # Remove junction safely before rmtree
     subprocess.run(["cmd", "/c", "rmdir", str(rt_dir / "venv")], check=True, capture_output=True)
