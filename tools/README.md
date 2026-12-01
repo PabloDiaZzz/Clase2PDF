@@ -8,6 +8,7 @@ Build and release tooling for `Clase2PDF`. Normalizes line endings, computes SHA
 - `build_manifest.py:_sha256_hex(path: Path) -> str` — Computes lowercase SHA-256 digest of a target file.
 - `build_manifest.py:_extract_version(pipeline_path: Path) -> str` — Extracts `APP_VERSION` from `../pipeline.py`.
 - `build_manifest.py:main()` — Normalizes line endings (`pipeline.py` and `INSTRUCCIONES.md` to LF, `procesar_clase.bat` to CRLF), writes `../manifest.json`, and syncs `procesar_clase.bat`, `INSTRUCCIONES.md`, and `pipeline.py` to local runtime/OneDrive paths.
+- `release.py:main()` — Synchronizes a SemVer version (`X.Y.Z`) across `../pipeline.py`, `../desktop/package.json`, `../desktop/src-tauri/tauri.conf.json`, `../desktop/src-tauri/Cargo.toml`, and `../desktop/src/components/layout/NavRail.tsx`, runs `build_manifest.py`, and optionally commits, tags `vX.Y.Z`, and pushes `origin main` + tag (`--dry-run`, `--no-push`, `--no-tag`, `-m/--message`).
 
 ## Invariants
 - `pipeline.py` and `INSTRUCCIONES.md` MUST use LF (`\n`) and `procesar_clase.bat` MUST use CRLF (`\r\n`, tracked as `-text` in `.gitattributes`) before hashing so local SHA-256 values in `manifest.json` match GitHub Raw downloads byte-for-byte.
@@ -20,3 +21,4 @@ Build and release tooling for `Clase2PDF`. Normalizes line endings, computes SHA
 
 ## Verification
 - Run: `python tools/build_manifest.py && python tests/verify_rich_ui.py`
+- Run: `python tools/release.py --help && python tools/release.py 2.0.1 --dry-run`
