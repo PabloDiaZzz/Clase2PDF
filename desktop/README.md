@@ -6,10 +6,10 @@ Aplicación de escritorio Windows autocontenida construida con **Tauri v2 + Reac
 ## Architecture & Directory Contract
 - [DESIGN.md](../DESIGN.md) — Fuente única de verdad visual ("Ink & Paper Study Workbench").
 - `src/types/pipeline.types.ts` — Contratos TypeScript y validación Zod para eventos NDJSON (`--progress-jsonl`), errores (`--json`) y configuración.
-- `src/services/engine.api.ts` — Puente único hacia comandos Tauri (`list_apis`, `add_api_key`, `test_apis`, `delete_api`, `scan_paths`, `run_pipeline`, `cancel_pipeline`) con fallback de previsualización en navegador.
-- `src/hooks/` — `useTheme`, `useApiKeys`, `useWorkspaceFiles`, `usePipelineRun`, `useUpdater`.
-- `src/components/` — `layout/` (`NavRail`, `UpdateBanner`), `studio/` (`DropZone`, `FileList`, `ConfigInspector`, `ActionFooter`), `progress/` (`RunProgressView`, `StageTable`, `ResultSummary`), `keys/` (`ApiKeysView`, `AddKeyModal`).
-- `src-tauri/src/engine.rs` — Resolución de sidecar (o `%LOCALAPPDATA%\Clase2PDF\venv` en desarrollo), inyección de `resources/bin` en `PATH`, `CREATE_NO_WINDOW`, streaming NDJSON de `stderr` y control de cancelación.
+- `src/services/engine.api.ts` — Puente único hacia comandos Tauri (`list_apis`, `add_api_key`, `test_apis`, `delete_api`, `scan_paths`, `run_pipeline`, `cancel_pipeline`, `read_error_log`, `clear_error_log`) con fallback de previsualización en navegador.
+- `src/hooks/` — `useTheme`, `useApiKeys`, `useWorkspaceFiles`, `usePipelineRun`, `useUpdater`, `useErrorLog`.
+- `src/components/` — `layout/` (`NavRail`, `UpdateBanner`), `studio/` (`DropZone`, `FileList`, `ConfigInspector`, `ActionFooter`), `progress/` (`RunProgressView`, `StageTable`, `ResultSummary`), `keys/` (`ApiKeysView`, `AddKeyModal`), `logs/` (`ErrorLogView`).
+- `src-tauri/src/engine.rs` — Resolución de sidecar (o `%LOCALAPPDATA%\Clase2PDF\venv` en desarrollo), limpieza automática en producción de artefactos legacy del `.bat` (`venv/`, `pipeline.py`, `procesar_clase.bat`, `manifest.json`, `.pipe_hash`, `.req_*`, `.env_ready*`) conservando `api_key*.dpapi` y `last_error.log`, inyección de `resources/bin` en `PATH`, `CREATE_NO_WINDOW`, streaming NDJSON de `stderr` y lectura en vivo de `last_error.log`.
 
 ## Local Development
 ```powershell

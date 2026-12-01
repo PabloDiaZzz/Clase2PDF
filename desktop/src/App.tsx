@@ -2,12 +2,14 @@ import { useCallback, useState } from "react";
 import { ApiKeysView } from "@/components/keys/ApiKeysView";
 import { NavRail } from "@/components/layout/NavRail";
 import { UpdateBanner } from "@/components/layout/UpdateBanner";
+import { ErrorLogView } from "@/components/logs/ErrorLogView";
 import { RunProgressView } from "@/components/progress/RunProgressView";
 import { ActionFooter } from "@/components/studio/ActionFooter";
 import { ConfigInspector, type StudioOptions } from "@/components/studio/ConfigInspector";
 import { DropZone } from "@/components/studio/DropZone";
 import { FileList } from "@/components/studio/FileList";
 import { useApiKeys } from "@/hooks/useApiKeys";
+import { useErrorLog } from "@/hooks/useErrorLog";
 import { usePipelineRun } from "@/hooks/usePipelineRun";
 import { useTheme } from "@/hooks/useTheme";
 import { useUpdater } from "@/hooks/useUpdater";
@@ -36,6 +38,7 @@ export function App() {
 
   const [activeView, setActiveView] = useState<AppView>("studio");
   const [options, setOptions] = useState<StudioOptions>(DEFAULT_OPTIONS);
+  const errorLog = useErrorLog(activeView === "logs");
 
   const updateOptions = useCallback((patch: Partial<StudioOptions>) => {
     setOptions((prev) => ({ ...prev, ...patch }));
@@ -85,6 +88,7 @@ export function App() {
           onSelectView={setActiveView}
           isRunning={pipeline.status === "running"}
           keyCount={apiKeys.keys.length}
+          hasErrorLog={errorLog.hasContent}
           theme={theme}
           onToggleTheme={toggleTheme}
         />
@@ -147,9 +151,10 @@ export function App() {
                 error={pipeline.error}
                 onCancel={() => void pipeline.cancel()}
                 onBackToStudio={handleBackToStudio}
+                onOpenLogs={() => setActiveView("logs")}
               />
             </div>
-          ) : (
+          ) : activeView === "keys" ? (
             <div className="flex-1 overflow-y-auto">
               <ApiKeysView
                 keys={apiKeys.keys}
@@ -160,6 +165,16 @@ export function App() {
                 onAdd={apiKeys.add}
                 onDelete={apiKeys.remove}
                 onTestAll={apiKeys.runTests}
+              />
+            </div>
+          ) : (
+            <div className="flex-1 overflow-y-auto">
+              <ErrorLogView
+                log={errorLog.log}
+                loading={errorLog.loading}
+                error={errorLog.error}
+                onRefresh={errorLog.refresh}
+                onClear={errorLog.clear}
               />
             </div>
           )}

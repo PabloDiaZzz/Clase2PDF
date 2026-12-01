@@ -70,6 +70,76 @@ pub struct PipelineErrorPayload {
     pub fix: String,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ErrorLogPayload {
+    pub exists: bool,
+    pub path: String,
+    pub content: String,
+    pub updated_at_ms: Option<u64>,
+}
+
+fn runtime_appdata_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Clase2PDF"))
+}
+
+fn is_bundled_sidecar() -> bool {
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            return exe_dir.join("clase2pdf-engine.exe").exists()
+                || exe_dir.join("clase2pdf-engine-x86_64-pc-windows-msvc.exe").exists();
+        }
+    }
+    false
+}
+
+/// Removes legacy .bat bootstrapper artifacts when running the self-contained .exe.
+/// Keeps `api_key*.dpapi`, `last_error.log`, and the desktop app itself intact.
+pub fn cleanup_legacy_appdata() {
+    if !is_bundled_sidecar() {
+        return;
+    }
+    let Some(dir) = runtime_appdata_dir() else {
+        return;
+    };
+    if !dir.exists() {
+        return;
+    }
+
+    let venv_dir = dir.join("venv");
+    if venv_dir.is_dir() {
+        let _ = std::fs::remove_dir_all(venv_dir);
+    }
+
+    const LEGACY_FILES: &[&str] = &[
+        "pipeline.py",
+        "procesar_clase.bat",
+        "manifest.json",
+        ".pipe_hash",
+        ".req_pkgs",
+        ".req_hash_want",
+        ".req_hash_done",
+    ];
+    for name in LEGACY_FILES {
+        let target = dir.join(name);
+        if target.is_file() {
+            let _ = std::fs::remove_file(target);
+        }
+    }
+
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(".env_ready") {
+                let p = entry.path();
+                if p.is_file() {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+    }
+}
+
 fn resolve_engine_program(app: &AppHandle) -> Result<(PathBuf, Vec<String>), String> {
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
@@ -549,6 +619,60 @@ pub async fn cancel_pipeline(state: State<'_, ActiveProcess>) -> Result<(), Stri
     let mut guard = state.0.lock().await;
     if let Some(mut child) = guard.take() {
         let _ = child.kill().await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn read_error_log() -> Result<ErrorLogPayload, String> {
+    let Some(dir) = runtime_appdata_dir() else {
+        return Ok(ErrorLogPayload {
+            exists: false,
+            path: String::new(),
+            content: String::new(),
+            updated_at_ms: None,
+        });
+    };
+    let log_path = dir.join("last_error.log");
+    let path_str = log_path.to_string_lossy().into_owned();
+    if !log_path.is_file() {
+        return Ok(ErrorLogPayload {
+            exists: false,
+            path: path_str,
+            content: String::new(),
+            updated_at_ms: None,
+        });
+    }
+
+    let bytes = std::fs::read(&log_path).map_err(|e| format!("No se pudo leer last_error.log: {e}"))?;
+    const MAX_BYTES: usize = 200 * 1024;
+    let slice = if bytes.len() > MAX_BYTES {
+        &bytes[bytes.len() - MAX_BYTES..]
+    } else {
+        &bytes[..]
+    };
+    let content = String::from_utf8_lossy(slice).into_owned();
+    let updated_at_ms = std::fs::metadata(&log_path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
+
+    Ok(ErrorLogPayload {
+        exists: true,
+        path: path_str,
+        content,
+        updated_at_ms,
+    })
+}
+
+#[tauri::command]
+pub async fn clear_error_log() -> Result<(), String> {
+    if let Some(dir) = runtime_appdata_dir() {
+        let log_path = dir.join("last_error.log");
+        if log_path.is_file() {
+            std::fs::remove_file(log_path).map_err(|e| format!("No se pudo borrar last_error.log: {e}"))?;
+        }
     }
     Ok(())
 }

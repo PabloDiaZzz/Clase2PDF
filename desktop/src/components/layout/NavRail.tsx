@@ -1,4 +1,4 @@
-import { Activity, BookOpen, FolderOpen, KeyRound, Moon, Sun } from "lucide-react";
+import { Activity, BookOpen, FileWarning, FolderOpen, KeyRound, Moon, Sun } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { AppView } from "@/types/pipeline.types";
 
@@ -7,6 +7,7 @@ interface NavRailProps {
   onSelectView: (view: AppView) => void;
   isRunning: boolean;
   keyCount: number;
+  hasErrorLog: boolean;
   theme: "light" | "dark";
   onToggleTheme: () => void;
 }
@@ -16,6 +17,7 @@ export function NavRail({
   onSelectView,
   isRunning,
   keyCount,
+  hasErrorLog,
   theme,
   onToggleTheme,
 }: NavRailProps) {
@@ -25,10 +27,12 @@ export function NavRail({
     icon: typeof FolderOpen;
     badge?: string;
     pulse?: boolean;
+    alert?: boolean;
   }> = [
     { id: "studio", label: "Estudio", icon: FolderOpen },
     { id: "progress", label: "Progreso", icon: Activity, pulse: isRunning },
     { id: "keys", label: "Claves API", icon: KeyRound, badge: String(keyCount) },
+    { id: "logs", label: "Registro", icon: FileWarning, alert: hasErrorLog },
   ];
 
   return (
@@ -70,6 +74,11 @@ export function NavRail({
                     className="hidden h-2 w-2 rounded-full bg-primary animate-pulse md:inline-block dark:bg-primary-dark"
                     aria-label="En curso"
                   />
+                ) : item.alert ? (
+                  <span
+                    className="hidden h-2 w-2 rounded-full bg-danger md:inline-block"
+                    aria-label="Hay errores registrados"
+                  />
                 ) : item.badge !== undefined ? (
                   <span className="hidden rounded-sm bg-surface px-1.5 py-0.5 font-mono text-xs tabular-nums text-ink-muted md:inline-block dark:bg-surface-dark dark:text-ink-muted-dark">
                     {item.badge}
@@ -95,7 +104,7 @@ export function NavRail({
           )}
           <span className="hidden md:inline">{theme === "dark" ? "Tema claro" : "Tema oscuro"}</span>
         </button>
-        <p className="hidden px-2.5 font-mono text-xs text-ink-muted md:block dark:text-ink-muted-dark">v2.0.0</p>
+        <p className="hidden px-2.5 font-mono text-xs text-ink-muted md:block dark:text-ink-muted-dark">v2.0.1</p>
       </div>
     </aside>
   );

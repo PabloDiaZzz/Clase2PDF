@@ -16,6 +16,7 @@ interface RunProgressViewProps {
   error: PipelineErrorPayload | null;
   onCancel: () => void;
   onBackToStudio: () => void;
+  onOpenLogs: () => void;
 }
 
 export function RunProgressView({
@@ -29,6 +30,7 @@ export function RunProgressView({
   error,
   onCancel,
   onBackToStudio,
+  onOpenLogs,
 }: RunProgressViewProps) {
   const pct = status === "done" ? 100 : Math.min(100, Math.round((completed / Math.max(1, total)) * 100));
 
@@ -97,13 +99,22 @@ export function RunProgressView({
                 {error.message} <span className="font-mono text-xs">({error.code})</span>
               </p>
               {error.fix ? <p className="mt-1 text-ink-muted dark:text-ink-muted-dark">{error.fix}</p> : null}
-              <button
-                type="button"
-                onClick={onBackToStudio}
-                className="mt-3 rounded-md border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface dark:border-border-dark dark:bg-surface-elevated-dark dark:text-ink-dark"
-              >
-                Volver a Estudio
-              </button>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={onBackToStudio}
+                  className="rounded-md border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface dark:border-border-dark dark:bg-surface-elevated-dark dark:text-ink-dark"
+                >
+                  Volver a Estudio
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenLogs}
+                  className="rounded-md border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface dark:border-border-dark dark:bg-surface-elevated-dark dark:text-ink-dark"
+                >
+                  Ver last_error.log
+                </button>
+              </div>
             </div>
           </div>
         </div>

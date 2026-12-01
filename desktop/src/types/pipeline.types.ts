@@ -2,7 +2,14 @@ import { z } from "zod";
 
 export type OutputMode = "apuntes" | "transcripcion";
 export type FileKind = "audio" | "doc" | "base_notes";
-export type AppView = "studio" | "progress" | "keys";
+export type AppView = "studio" | "progress" | "keys" | "logs";
+
+export interface ErrorLogPayload {
+  exists: boolean;
+  path: string;
+  content: string;
+  updatedAtMs: number | null;
+}
 
 export interface ApiKeyEntry {
   slot: number;

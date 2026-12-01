@@ -8,6 +8,7 @@ import {
   type ApiKeyEntry,
   type ApiTestResult,
   type DroppedFile,
+  type ErrorLogPayload,
   type PipelineErrorPayload,
   type PipelineNdjsonEvent,
   type PipelineResultData,
@@ -156,4 +157,21 @@ export async function subscribeFileDrop(onDrop: (paths: string[]) => void): Prom
       onDrop(event.payload.paths);
     }
   });
+}
+
+export async function readErrorLog(): Promise<ErrorLogPayload> {
+  if (!isTauriRuntime()) {
+    return {
+      exists: false,
+      path: "%LOCALAPPDATA%\\Clase2PDF\\last_error.log",
+      content: "",
+      updatedAtMs: null,
+    };
+  }
+  return invoke<ErrorLogPayload>("read_error_log");
+}
+
+export async function clearErrorLog(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("clear_error_log");
 }
