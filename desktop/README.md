@@ -1,0 +1,43 @@
+# Clase2PDF Desktop Blueprint
+
+## System Overview
+Aplicación de escritorio Windows autocontenida construida con **Tauri v2 + React 19 + TypeScript + Tailwind CSS v4** que envuelve `pipeline.py` como sidecar compilado (`clase2pdf-engine.exe`) junto con `ffmpeg.exe`/`ffprobe.exe` y auto-actualización nativa desde GitHub Releases.
+
+## Architecture & Directory Contract
+- [DESIGN.md](../DESIGN.md) — Fuente única de verdad visual ("Ink & Paper Study Workbench").
+- `src/types/pipeline.types.ts` — Contratos TypeScript y validación Zod para eventos NDJSON (`--progress-jsonl`), errores (`--json`) y configuración.
+- `src/services/engine.api.ts` — Puente único hacia comandos Tauri (`list_apis`, `add_api_key`, `test_apis`, `delete_api`, `scan_paths`, `run_pipeline`, `cancel_pipeline`) con fallback de previsualización en navegador.
+- `src/hooks/` — `useTheme`, `useApiKeys`, `useWorkspaceFiles`, `usePipelineRun`, `useUpdater`.
+- `src/components/` — `layout/` (`NavRail`, `UpdateBanner`), `studio/` (`DropZone`, `FileList`, `ConfigInspector`, `ActionFooter`), `progress/` (`RunProgressView`, `StageTable`, `ResultSummary`), `keys/` (`ApiKeysView`, `AddKeyModal`).
+- `src-tauri/src/engine.rs` — Resolución de sidecar (o `%LOCALAPPDATA%\Clase2PDF\venv` en desarrollo), inyección de `resources/bin` en `PATH`, `CREATE_NO_WINDOW`, streaming NDJSON de `stderr` y control de cancelación.
+
+## Local Development
+```powershell
+cd desktop
+npm install
+npm run build        # valida TypeScript (tsc --noEmit) + bundle Vite
+npm run tauri dev    # abre ventana nativa (requiere Rust/Cargo instalado)
+```
+
+## Auto-Updater & Release Setup (1 sola vez)
+El workflow [.github/workflows/release-desktop.yml](../.github/workflows/release-desktop.yml) compila el sidecar Python, descarga `ffmpeg.exe`, firma el instalador NSIS y genera `latest.json` en GitHub Releases al hacer push de un tag `v*` (o ejecución manual).
+
+1. Generar par de claves de firma Tauri:
+   ```powershell
+   cd desktop
+   npx tauri signer generate -w $env:USERPROFILE\.tauri\clase2pdf.key
+   ```
+2. Copiar la clave **pública** resultante en `desktop/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`).
+3. Añadir en GitHub → *Settings → Secrets and variables → Actions*:
+   - `TAURI_SIGNING_PRIVATE_KEY` (contenido del archivo `.key`)
+   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (contraseña elegida, o cadena vacía si no pusiste contraseña).
+4. Publicar una release:
+   ```powershell
+   git tag v2.0.0
+   git push origin main --tags
+   ```
+
+## Invariants
+- Las claves API se envían por `stdin` (`--add-api-key -`), nunca por argumentos de línea de comandos.
+- En producción no se abre ninguna consola negra (`CREATE_NO_WINDOW`).
+- El motor mantiene compatibilidad total con la CLI raíz (`pipeline.py`).

@@ -1,0 +1,121 @@
+import { ArrowLeftRight, FileAudio, FileText, NotebookPen, X } from "lucide-react";
+import { formatBytes } from "@/lib/format";
+import type { DroppedFile } from "@/types/pipeline.types";
+
+interface FileListProps {
+  audios: DroppedFile[];
+  baseNotes: DroppedFile[];
+  docs: DroppedFile[];
+  onRemove: (path: string) => void;
+  onToggleDocRole: (path: string) => void;
+}
+
+interface FileGroupProps {
+  title: string;
+  subtitle: string;
+  items: DroppedFile[];
+  icon: typeof FileAudio;
+  allowRoleToggle?: boolean;
+  roleToggleLabel?: string;
+  onRemove: (path: string) => void;
+  onToggleDocRole: (path: string) => void;
+}
+
+function FileGroup({
+  title,
+  subtitle,
+  items,
+  icon: Icon,
+  allowRoleToggle,
+  roleToggleLabel,
+  onRemove,
+  onToggleDocRole,
+}: FileGroupProps) {
+  if (items.length === 0) return null;
+
+  return (
+    <section className="rounded-lg border border-border bg-surface-elevated dark:border-border-dark dark:bg-surface-elevated-dark">
+      <header className="flex items-center justify-between border-b border-border px-4 py-2.5 dark:border-border-dark">
+        <div className="flex items-center gap-2">
+          <Icon className="h-4 w-4 text-primary dark:text-primary-dark" aria-hidden="true" />
+          <h3 className="text-sm font-semibold text-ink dark:text-ink-dark">{title}</h3>
+          <span className="rounded-sm bg-surface px-1.5 py-0.5 font-mono text-xs tabular-nums text-ink-muted dark:bg-surface-dark dark:text-ink-muted-dark">
+            {items.length}
+          </span>
+        </div>
+        <span className="text-xs text-ink-muted dark:text-ink-muted-dark">{subtitle}</span>
+      </header>
+      <ul className="divide-y divide-border dark:divide-border-dark">
+        {items.map((item) => (
+          <li key={item.path} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-medium text-ink dark:text-ink-dark">{item.name}</p>
+              <p className="truncate font-mono text-xs text-ink-muted dark:text-ink-muted-dark">{item.path}</p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {item.sizeBytes !== undefined ? (
+                <span className="font-mono text-xs tabular-nums text-ink-muted dark:text-ink-muted-dark">
+                  {formatBytes(item.sizeBytes)}
+                </span>
+              ) : null}
+              {allowRoleToggle && roleToggleLabel ? (
+                <button
+                  type="button"
+                  onClick={() => onToggleDocRole(item.path)}
+                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:border-primary/40 hover:text-primary dark:border-border-dark dark:text-ink-muted-dark dark:hover:text-primary-dark"
+                  title={roleToggleLabel}
+                >
+                  <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
+                  <span className="hidden sm:inline">{roleToggleLabel}</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => onRemove(item.path)}
+                className="rounded-md p-1 text-ink-muted transition-colors hover:bg-danger/10 hover:text-danger dark:text-ink-muted-dark"
+                aria-label={`Quitar ${item.name}`}
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+export function FileList({ audios, baseNotes, docs, onRemove, onToggleDocRole }: FileListProps) {
+  return (
+    <div className="flex flex-col gap-4">
+      <FileGroup
+        title="Audios de clase"
+        subtitle="Se limpian y transcriben en orden"
+        items={audios}
+        icon={FileAudio}
+        onRemove={onRemove}
+        onToggleDocRole={onToggleDocRole}
+      />
+      <FileGroup
+        title="Apuntes base"
+        subtitle="Se integran y completan con la clase"
+        items={baseNotes}
+        icon={NotebookPen}
+        allowRoleToggle
+        roleToggleLabel="Pasar a guía"
+        onRemove={onRemove}
+        onToggleDocRole={onToggleDocRole}
+      />
+      <FileGroup
+        title="Guías y temarios"
+        subtitle="Referencia para terminología y estructura"
+        items={docs}
+        icon={FileText}
+        allowRoleToggle
+        roleToggleLabel="Pasar a apuntes base"
+        onRemove={onRemove}
+        onToggleDocRole={onToggleDocRole}
+      />
+    </div>
+  );
+}

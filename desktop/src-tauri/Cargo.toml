@@ -1,0 +1,23 @@
+[package]
+name = "clase2pdf-desktop"
+version = "2.0.0"
+description = "Clase2PDF desktop workbench"
+authors = ["PabloDiaZzz"]
+edition = "2021"
+
+[lib]
+name = "clase2pdf_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2"
+tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt-multi-thread"] }

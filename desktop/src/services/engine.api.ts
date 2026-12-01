@@ -1,0 +1,159 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import {
+  PipelineNdjsonEventSchema,
+  type ApiKeyEntry,
+  type ApiTestResult,
+  type DroppedFile,
+  type PipelineErrorPayload,
+  type PipelineNdjsonEvent,
+  type PipelineResultData,
+  type PipelineRunConfig,
+} from "@/types/pipeline.types";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+// Lightweight browser preview state when running `npm run dev` outside Tauri.
+const mockKeys: ApiKeyEntry[] = [{ slot: 1, masked: "AIza...demo" }];
+
+export async function listApis(): Promise<ApiKeyEntry[]> {
+  if (!isTauriRuntime()) return [...mockKeys];
+  return invoke<ApiKeyEntry[]>("list_apis");
+}
+
+export async function addApiKey(key: string, verify: boolean): Promise<{ slot: number; totalKeys: number }> {
+  if (!isTauriRuntime()) {
+    const nextSlot = (mockKeys.at(-1)?.slot ?? 0) + 1;
+    mockKeys.push({ slot: nextSlot, masked: `${key.slice(0, 4)}...${key.slice(-4)}` });
+    return { slot: nextSlot, totalKeys: mockKeys.length };
+  }
+  return invoke<{ slot: number; totalKeys: number }>("add_api_key", { key, verify });
+}
+
+export async function testApis(): Promise<ApiTestResult[]> {
+  if (!isTauriRuntime()) {
+    return mockKeys.map((k) => ({ slot: k.slot, masked: k.masked, ok: true, error: "" }));
+  }
+  return invoke<ApiTestResult[]>("test_apis");
+}
+
+export async function deleteApi(slot: number): Promise<void> {
+  if (!isTauriRuntime()) {
+    const idx = mockKeys.findIndex((k) => k.slot === slot);
+    if (idx >= 0) mockKeys.splice(idx, 1);
+    return;
+  }
+  await invoke("delete_api", { slot });
+}
+
+export async function scanPaths(paths: string[]): Promise<DroppedFile[]> {
+  if (!isTauriRuntime()) {
+    return paths.map((p) => {
+      const name = p.split(/[\\/]/).pop() ?? p;
+      const lower = name.toLowerCase();
+      const isAudio = /\.(mp3|wav|m4a|ogg|flac|aac|wma|webm)$/i.test(lower);
+      const kind = isAudio ? "audio" : lower.startsWith("apuntes") ? "base_notes" : "doc";
+      return { path: p, name, kind };
+    });
+  }
+  return invoke<DroppedFile[]>("scan_paths", { paths });
+}
+
+export async function pickFolder(title = "Elegir carpeta de clase"): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({ directory: true, multiple: false, title });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickFiles(): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  const selected = await openDialog({
+    directory: false,
+    multiple: true,
+    title: "Añadir audios o documentos",
+    filters: [
+      {
+        name: "Audios y documentos",
+        extensions: ["mp3", "wav", "m4a", "ogg", "flac", "aac", "wma", "webm", "pdf", "docx", "txt", "md"],
+      },
+    ],
+  });
+  if (!selected) return [];
+  return Array.isArray(selected) ? selected : [selected];
+}
+
+export async function runPipeline(config: PipelineRunConfig): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("La ejecución real requiere abrir la aplicación de escritorio Clase2PDF.");
+  }
+  await invoke("run_pipeline", { config });
+}
+
+export async function cancelPipeline(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("cancel_pipeline");
+}
+
+export async function openLocalFile(path: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await openPath(path);
+}
+
+export async function revealLocalItem(path: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await revealItemInDir(path);
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await openUrl(url);
+}
+
+export async function subscribePipelineEvents(handlers: {
+  onEvent: (ev: PipelineNdjsonEvent) => void;
+  onDone: (res: PipelineResultData) => void;
+  onError: (err: PipelineErrorPayload) => void;
+}): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const unlisteners: UnlistenFn[] = [];
+  unlisteners.push(
+    await listen<unknown>("pipeline:event", (msg) => {
+      const parsed = PipelineNdjsonEventSchema.safeParse(msg.payload);
+      if (parsed.success) {
+        handlers.onEvent(parsed.data);
+      }
+    }),
+  );
+  unlisteners.push(
+    await listen<PipelineResultData>("pipeline:done", (msg) => {
+      handlers.onDone(msg.payload);
+    }),
+  );
+  unlisteners.push(
+    await listen<PipelineErrorPayload>("pipeline:error", (msg) => {
+      handlers.onError(msg.payload);
+    }),
+  );
+  return () => {
+    for (const unlisten of unlisteners) {
+      unlisten();
+    }
+  };
+}
+
+export async function subscribeFileDrop(onDrop: (paths: string[]) => void): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return getCurrentWebview().onDragDropEvent((event) => {
+    if (event.payload.type === "drop") {
+      onDrop(event.payload.paths);
+    }
+  });
+}

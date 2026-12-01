@@ -1,0 +1,106 @@
+import { useCallback, useEffect, useState } from "react";
+import { pickFiles, pickFolder, scanPaths, subscribeFileDrop } from "@/services/engine.api";
+import type { DroppedFile } from "@/types/pipeline.types";
+
+export function useWorkspaceFiles() {
+  const [folder, setFolder] = useState<string | null>(null);
+  const [files, setFiles] = useState<DroppedFile[]>([]);
+  const [scanning, setScanning] = useState<boolean>(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+
+  const mergeScanned = useCallback((incoming: DroppedFile[]) => {
+    setFiles((prev) => {
+      const byPath = new Map(prev.map((f) => [f.path, f]));
+      for (const item of incoming) {
+        if (!byPath.has(item.path)) {
+          byPath.set(item.path, item);
+        }
+      }
+      return Array.from(byPath.values());
+    });
+  }, []);
+
+  const ingestPaths = useCallback(
+    async (paths: string[], replaceFolder?: string | null) => {
+      if (paths.length === 0) return;
+      setScanning(true);
+      setScanError(null);
+      try {
+        const scanned = await scanPaths(paths);
+        if (replaceFolder !== undefined) {
+          setFolder(replaceFolder);
+          setFiles(scanned);
+        } else {
+          mergeScanned(scanned);
+        }
+      } catch (err) {
+        setScanError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setScanning(false);
+      }
+    },
+    [mergeScanned],
+  );
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void subscribeFileDrop((paths) => {
+      void ingestPaths(paths);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [ingestPaths]);
+
+  const chooseFolder = useCallback(async () => {
+    const picked = await pickFolder();
+    if (!picked) return;
+    await ingestPaths([picked], picked);
+  }, [ingestPaths]);
+
+  const chooseFiles = useCallback(async () => {
+    const picked = await pickFiles();
+    if (picked.length === 0) return;
+    await ingestPaths(picked);
+  }, [ingestPaths]);
+
+  const removeFile = useCallback((path: string) => {
+    setFiles((prev) => prev.filter((f) => f.path !== path));
+  }, []);
+
+  const toggleDocRole = useCallback((path: string) => {
+    setFiles((prev) =>
+      prev.map((f) => {
+        if (f.path !== path || f.kind === "audio") return f;
+        return { ...f, kind: f.kind === "base_notes" ? "doc" : "base_notes" };
+      }),
+    );
+  }, []);
+
+  const clearAll = useCallback(() => {
+    setFolder(null);
+    setFiles([]);
+    setScanError(null);
+  }, []);
+
+  const audios = files.filter((f) => f.kind === "audio");
+  const baseNotes = files.filter((f) => f.kind === "base_notes");
+  const docs = files.filter((f) => f.kind === "doc");
+
+  return {
+    folder,
+    files,
+    audios,
+    baseNotes,
+    docs,
+    scanning,
+    scanError,
+    chooseFolder,
+    chooseFiles,
+    removeFile,
+    toggleDocRole,
+    clearAll,
+  };
+}

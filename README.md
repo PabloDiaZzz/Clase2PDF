@@ -23,6 +23,7 @@ Self-updating Windows CLI tool (`procesar_clase.bat` + `pipeline.py`) that clean
 
 ## Subdirectories & System Boundaries
 - [tools](./tools/README.md) - Release manifest generator (`build_manifest.py`) and local runtime sync.
+- [desktop](./desktop/README.md) - Tauri v2 + React 19 + Tailwind CSS v4 Windows desktop app (`DESIGN.md` design tokens, PyInstaller sidecar + `ffmpeg` bundling, GitHub Releases auto-updater via `.github/workflows/release-desktop.yml`).
 
 ## Global Invariants
 - `manifest.json` SHA-256 digests (`pipeline_sha256`, `bat_sha256`, `req_hash`) MUST stay synchronized with `pipeline.py`, `procesar_clase.bat`, and `tools/build_manifest.py:REQUIREMENTS` on every release.
