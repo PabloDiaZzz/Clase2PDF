@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
-import { isTauriRuntime } from "@/services/engine.api";
+import { cancelPipeline, isTauriRuntime } from "@/services/engine.api";
 
 export type UpdateStatus = "idle" | "downloading" | "ready" | "error";
 
@@ -27,6 +27,7 @@ export function useUpdater() {
     let downloaded = 0;
     let totalLength = 0;
     try {
+      await cancelPipeline().catch(() => {});
       await target.downloadAndInstall((event) => {
         if (event.event === "Started") {
           totalLength = event.data.contentLength ?? 0;
