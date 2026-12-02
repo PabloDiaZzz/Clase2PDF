@@ -6,8 +6,9 @@ import { ErrorLogView } from "@/components/logs/ErrorLogView";
 import { RunProgressView } from "@/components/progress/RunProgressView";
 import { ActionFooter } from "@/components/studio/ActionFooter";
 import { ConfigInspector, type StudioOptions } from "@/components/studio/ConfigInspector";
-import { DropZone } from "@/components/studio/DropZone";
-import { FileList } from "@/components/studio/FileList";
+import { DropZone, type StudioLayoutMode } from "@/components/studio/DropZone";
+import { FileGroupCanvas } from "@/components/studio/FileGroupCanvas";
+import { FileTableView } from "@/components/studio/FileTableView";
 import { useApiKeys } from "@/hooks/useApiKeys";
 import { useErrorLog } from "@/hooks/useErrorLog";
 import { usePipelineRun } from "@/hooks/usePipelineRun";
@@ -37,6 +38,7 @@ export function App() {
   const updater = useUpdater();
 
   const [activeView, setActiveView] = useState<AppView>("studio");
+  const [studioLayout, setStudioLayout] = useState<StudioLayoutMode>("nodes");
   const [options, setOptions] = useState<StudioOptions>(DEFAULT_OPTIONS);
   const errorLog = useErrorLog(activeView === "logs");
 
@@ -102,6 +104,8 @@ export function App() {
                       hasFiles={workspace.files.length > 0}
                       folder={workspace.folder}
                       scanning={workspace.scanning}
+                      layoutMode={studioLayout}
+                      onChangeLayout={setStudioLayout}
                       onChooseFolder={() => void workspace.chooseFolder()}
                       onChooseFiles={() => void workspace.chooseFiles()}
                       onClearAll={workspace.clearAll}
@@ -114,13 +118,23 @@ export function App() {
                     ) : null}
 
                     {workspace.files.length > 0 ? (
-                      <FileList
-                        audios={workspace.audios}
-                        baseNotes={workspace.baseNotes}
-                        docs={workspace.docs}
-                        onRemove={workspace.removeFile}
-                        onToggleDocRole={workspace.toggleDocRole}
-                      />
+                      studioLayout === "nodes" ? (
+                        <FileGroupCanvas
+                          audios={workspace.audios}
+                          baseNotes={workspace.baseNotes}
+                          docs={workspace.docs}
+                          onAddByKind={(kind) => void workspace.chooseFilesForKind(kind)}
+                          onRemove={workspace.removeFile}
+                          onMoveMany={workspace.moveFilesToKind}
+                        />
+                      ) : (
+                        <FileTableView
+                          files={workspace.files}
+                          onAddByKind={(kind) => void workspace.chooseFilesForKind(kind)}
+                          onToggleDocRole={workspace.toggleDocRole}
+                          onRemove={workspace.removeFile}
+                        />
+                      )
                     ) : null}
                   </div>
                 </div>

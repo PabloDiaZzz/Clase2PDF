@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { pickFiles, pickFolder, scanPaths, subscribeFileDrop } from "@/services/engine.api";
-import type { DroppedFile } from "@/types/pipeline.types";
+import {
+  isTauriRuntime,
+  pickFiles,
+  pickFilesBrowser,
+  pickFilesByKind,
+  pickFolder,
+  pickFolderBrowserFiles,
+  scanPaths,
+  subscribeFileDrop,
+} from "@/services/engine.api";
+import type { DroppedFile, FileKind } from "@/types/pipeline.types";
 
 export function useWorkspaceFiles() {
   const [folder, setFolder] = useState<string | null>(null);
@@ -55,16 +64,53 @@ export function useWorkspaceFiles() {
   }, [ingestPaths]);
 
   const chooseFolder = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      const res = await pickFolderBrowserFiles();
+      if (!res) return;
+      setFolder(res.folderName);
+      setFiles(res.files);
+      setScanError(null);
+      return;
+    }
     const picked = await pickFolder();
     if (!picked) return;
     await ingestPaths([picked], picked);
   }, [ingestPaths]);
 
   const chooseFiles = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      const picked = await pickFilesBrowser();
+      if (picked.length > 0) mergeScanned(picked);
+      return;
+    }
     const picked = await pickFiles();
     if (picked.length === 0) return;
     await ingestPaths(picked);
-  }, [ingestPaths]);
+  }, [ingestPaths, mergeScanned]);
+
+  const chooseFilesForKind = useCallback(
+    async (kind: FileKind) => {
+      if (!isTauriRuntime()) {
+        const picked = await pickFilesBrowser(kind);
+        if (picked.length > 0) mergeScanned(picked);
+        return;
+      }
+      const picked = await pickFilesByKind(kind);
+      if (picked.length === 0) return;
+      setScanning(true);
+      setScanError(null);
+      try {
+        const scanned = await scanPaths(picked);
+        const forced = scanned.map((item) => ({ ...item, kind }));
+        mergeScanned(forced);
+      } catch (err) {
+        setScanError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setScanning(false);
+      }
+    },
+    [mergeScanned],
+  );
 
   const removeFile = useCallback((path: string) => {
     setFiles((prev) => prev.filter((f) => f.path !== path));
@@ -75,6 +121,17 @@ export function useWorkspaceFiles() {
       prev.map((f) => {
         if (f.path !== path || f.kind === "audio") return f;
         return { ...f, kind: f.kind === "base_notes" ? "doc" : "base_notes" };
+      }),
+    );
+  }, []);
+
+  const moveFilesToKind = useCallback((paths: string[], targetKind: "base_notes" | "doc") => {
+    if (paths.length === 0) return;
+    const targetSet = new Set(paths);
+    setFiles((prev) =>
+      prev.map((f) => {
+        if (!targetSet.has(f.path) || f.kind === "audio") return f;
+        return { ...f, kind: targetKind };
       }),
     );
   }, []);
@@ -99,8 +156,10 @@ export function useWorkspaceFiles() {
     scanError,
     chooseFolder,
     chooseFiles,
+    chooseFilesForKind,
     removeFile,
     toggleDocRole,
+    moveFilesToKind,
     clearAll,
   };
 }
