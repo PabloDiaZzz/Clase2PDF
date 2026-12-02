@@ -303,6 +303,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-disambiguate", action="store_true", help="Desactiva desambiguacion multimodal audio+glosario con decision-1")
     parser.add_argument("--no-filter-filler", action="store_true", help="Desactiva filtrado de bloques de descanso/relleno con decision-1")
     parser.add_argument("--no-extract-notices", action="store_true", help="Desactiva extraccion de avisos del profesor (examenes/fechas)")
+    parser.add_argument("--extra-instructions", default=None, metavar="TEXT", help="Instrucciones adicionales de estilo o formato para transcripcion y sintesis")
     parser.add_argument(
         "--triage-threshold",
         type=float,
@@ -2732,6 +2733,7 @@ def transcribe_chunks(
     use_decisions: bool = True,
     quality_judge: bool = True,
     disambiguate: bool = True,
+    extra_instructions: str = "",
 ) -> tuple[list[str], list[str]]:
     _, types = _load_genai()
     tx_dir = pipe_dir / "transcripts"
@@ -2794,6 +2796,8 @@ def transcribe_chunks(
                 " IMPORTANTE: El intento anterior entro en bucle de repeticion. "
                 "Transcribe cada frase una sola vez y salta cualquier silencio o ruido de fondo."
             )
+        if extra_instructions.strip():
+            prompt_txt += f" Instrucciones adicionales del usuario: {extra_instructions.strip()}"
         cfg_kwargs: dict = {
             "thinking_config": types.ThinkingConfig(thinking_level="LOW"),
             "max_output_tokens": TRANSCRIBE_MAX_OUTPUT_TOKENS,
@@ -2992,6 +2996,7 @@ def synthesize_notes(
     topic_focus: str | None = None,
     preferred_key_idx: int | None = None,
     on_status=None,
+    extra_instructions: str = "",
 ) -> tuple[str, str]:
     if on_status is None:
         ui.update_row("review", "[accent]Revisando...[/]", "")
@@ -3101,11 +3106,10 @@ Instrucciones estrictas:
 5. APUNTES, CONTEXTO Y CORRECCIONES AL DOCENTE `(nota: ...)`: No resumas ni borres las explicaciones del docente. Ademas:
    - Si se menciona de pasada un concepto, termino tecnico, autor, obra, caso o proceso sin explicarlo apenas, añade justo despues un apunte breve y util con formato `(nota: ...)` aportando la definicion o contexto necesario para estudiar.
    - Si detectas una frase cortada cuyo sentido se intuye, o un posible desliz/imprecision academica del docente (aunque no sea certeza absoluta), añade la aclaracion entre parentesis con `(nota: ...)` sin alterar lo que dijo.
-6. Devuelve SOLO el documento Markdown final, sin comentarios meta previos ni posteriores.
-
-NUEVA TRANSCRIPCION:
-{joined}
-"""
+6. Devuelve SOLO el documento Markdown final, sin comentarios meta previos ni posteriores."""
+    if extra_instructions.strip():
+        prompt += f"\n\nINSTRUCCIONES ADICIONALES DEL USUARIO (cumplir prioridad de estilo/formato):\n{extra_instructions.strip()}"
+    prompt += f"\n\nNUEVA TRANSCRIPCION:\n{joined}\n"
     _, types = _load_genai()
     call_contents = [*docx_texts, prompt] if docx_texts else prompt
     status_cb = on_status or (lambda msg: ui.update_row("review", msg))
@@ -4083,16 +4087,22 @@ def main():
                 step_label=f"Paso {1 + step_off}/{total_steps}",
                 trim_silence=not args.no_trim_silence,
             )
+            extra_instr = (args.extra_instructions or "").strip()
+            tx_kwargs: dict = {
+                "step_label": f"Paso {2 + step_off}/{total_steps}",
+                "use_decisions": not args.no_decisions,
+                "quality_judge": not args.no_quality_judge,
+                "disambiguate": not args.no_disambiguate,
+            }
+            if extra_instr:
+                tx_kwargs["extra_instructions"] = extra_instr
             transcripts, tx_models = transcribe_chunks(
                 pool,
                 chunks,
                 vocab,
                 pipe_dir,
                 ui,
-                step_label=f"Paso {2 + step_off}/{total_steps}",
-                use_decisions=not args.no_decisions,
-                quality_judge=not args.no_quality_judge,
-                disambiguate=not args.no_disambiguate,
+                **tx_kwargs,
             )
             for m in tx_models:
                 if m not in models_used:
@@ -4297,6 +4307,7 @@ def main():
                         topic_focus=job["title"],
                         preferred_key_idx=pref_idx,
                         on_status=lambda _msg: None,
+                        **({"extra_instructions": extra_instr} if extra_instr else {}),
                     )
                     t_tmp = topic_cache.with_suffix(".tmp.md")
                     t_tmp.write_text(md_out, encoding="utf-8")
@@ -4336,6 +4347,7 @@ def main():
                         guide_docs=job["guides"],
                         style_only=job["style_only"],
                         topic_focus=job["title"],
+                        **({"extra_instructions": extra_instr} if extra_instr else {}),
                     )
                     if rev_model not in models_used:
                         models_used.append(rev_model)

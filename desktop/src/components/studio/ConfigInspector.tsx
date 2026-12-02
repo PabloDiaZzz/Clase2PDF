@@ -15,6 +15,8 @@ export interface StudioOptions {
   disambiguateTerms: boolean;
   filterFiller: boolean;
   extractNotices: boolean;
+  useExtraInstructions: boolean;
+  extraInstructions: string;
   model: string;
   maxWorkers: number;
   chunkMinutes: number;
@@ -181,6 +183,37 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
             );
           })}
         </div>
+      </div>
+
+      <div className="space-y-2 rounded-md border border-border px-3 py-2.5 dark:border-border-dark">
+        <div className="flex items-center justify-between gap-2 text-sm">
+          <span className="flex items-center gap-1.5 font-medium text-ink dark:text-ink-dark">
+            <label htmlFor="extra-instr-checkbox" className="cursor-pointer">
+              Instrucciones extra
+            </label>
+            <InfoTip
+              label="Instrucciones extra"
+              what="Texto libre opcional que se pasa tanto a la transcripción como a la síntesis final."
+              when="Úsalo para concretar estilo, enfoque, idioma de términos o formato (ej. 'enfócate en fórmulas y ejemplos de examen')."
+            />
+          </span>
+          <input
+            id="extra-instr-checkbox"
+            type="checkbox"
+            checked={options.useExtraInstructions}
+            onChange={(e) => onChange({ useExtraInstructions: e.target.checked })}
+            className="h-4 w-4 cursor-pointer accent-primary"
+          />
+        </div>
+        {options.useExtraInstructions ? (
+          <textarea
+            rows={3}
+            value={options.extraInstructions}
+            onChange={(e) => onChange({ extraInstructions: e.target.value })}
+            placeholder="Ej.: Enfócate en ejemplos prácticos, incluye las fórmulas en LaTeX y usa un tono muy esquemático…"
+            className="w-full resize-y rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-muted/70 dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark dark:placeholder:text-ink-muted-dark/70"
+          />
+        ) : null}
       </div>
 
       <div className="border-t border-border pt-3 dark:border-border-dark">

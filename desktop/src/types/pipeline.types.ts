@@ -58,6 +58,7 @@ export interface PipelineRunConfig {
   disambiguateTerms: boolean;
   filterFiller: boolean;
   extractNotices: boolean;
+  extraInstructions: string | null;
 }
 
 export const PipelineRowEventSchema = z.object({

@@ -73,6 +73,8 @@ pub struct PipelineRunConfig {
     pub filter_filler: bool,
     #[serde(default = "default_true")]
     pub extract_notices: bool,
+    #[serde(default)]
+    pub extra_instructions: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -706,6 +708,10 @@ pub async fn run_pipeline(
     }
     if !config.extract_notices {
         args.push("--no-extract-notices".into());
+    }
+    if let Some(extra) = config.extra_instructions.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        args.push("--extra-instructions".into());
+        args.push(extra.to_string());
     }
 
     let mut cmd = build_engine_command(&app, &args)?;

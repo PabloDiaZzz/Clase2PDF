@@ -34,6 +34,8 @@ const DEFAULT_OPTIONS: StudioOptions = {
   disambiguateTerms: true,
   filterFiller: true,
   extractNotices: true,
+  useExtraInstructions: false,
+  extraInstructions: "",
   model: "",
   maxWorkers: 3,
   chunkMinutes: 20,
@@ -95,6 +97,10 @@ export function App() {
       disambiguateTerms: options.disambiguateTerms,
       filterFiller: options.filterFiller,
       extractNotices: options.extractNotices,
+      extraInstructions:
+        options.useExtraInstructions && options.extraInstructions.trim()
+          ? options.extraInstructions.trim()
+          : null,
     };
   }, [options, workspace.audios, workspace.baseNotes, workspace.docs, workspace.folder]);
 
