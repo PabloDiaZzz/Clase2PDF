@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { isTauriRuntime } from "@/services/engine.api";
@@ -10,11 +10,17 @@ export function useUpdater() {
   const [version, setVersion] = useState<string | null>(null);
   const [progress, setProgress] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
-  const [updateHandle, setUpdateHandle] = useState<Update | null>(null);
+
+  const updateRef = useRef<Update | null>(null);
+  const startedRef = useRef(false);
+  const downloadingRef = useRef(false);
 
   const installAndRelaunch = useCallback(async (handleOverride?: Update) => {
-    const target = handleOverride ?? updateHandle;
+    if (downloadingRef.current) return;
+    const target = handleOverride ?? updateRef.current;
     if (!target) return;
+
+    downloadingRef.current = true;
     setStatus("downloading");
     setError(null);
     setProgress(0);
@@ -27,7 +33,8 @@ export function useUpdater() {
         } else if (event.event === "Progress") {
           downloaded += event.data.chunkLength;
           if (totalLength > 0) {
-            setProgress(Math.min(100, Math.round((downloaded / totalLength) * 100)));
+            const nextPct = Math.min(100, Math.round((downloaded / totalLength) * 100));
+            setProgress((prev) => Math.max(prev, nextPct));
           }
         } else if (event.event === "Finished") {
           setProgress(100);
@@ -36,27 +43,25 @@ export function useUpdater() {
       });
       await relaunch();
     } catch (err) {
+      downloadingRef.current = false;
       setError(err instanceof Error ? err.message : "No se pudo completar la actualización.");
       setStatus("error");
     }
-  }, [updateHandle]);
+  }, []);
 
   useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let cancelled = false;
+    if (!isTauriRuntime() || startedRef.current) return;
+    startedRef.current = true;
     void check()
       .then((update) => {
-        if (cancelled || !update) return;
-        setUpdateHandle(update);
+        if (!update) return;
+        updateRef.current = update;
         setVersion(update.version);
         void installAndRelaunch(update);
       })
       .catch(() => {
         // Silent when offline or release manifest unavailable.
       });
-    return () => {
-      cancelled = true;
-    };
   }, [installAndRelaunch]);
 
   return {
