@@ -66,6 +66,79 @@ export async function scanPaths(paths: string[]): Promise<DroppedFile[]> {
   return invoke<DroppedFile[]>("scan_paths", { paths });
 }
 
+const AUDIO_RE = /\.(mp3|mp4|m4a|aac|mka|wav|ogg|opus|flac|webm|wma)$/i;
+const DOC_RE = /\.(pdf|docx|txt|md)$/i;
+
+function classifyBrowserFile(file: File, forcedKind?: FileKind): DroppedFile | null {
+  const name = file.name;
+  if (name.startsWith("~$") || name.startsWith("APUNTES_") || name.startsWith("TRANSCRIPCION_")) {
+    return null;
+  }
+  let kind: FileKind | null = forcedKind ?? null;
+  if (!kind) {
+    if (AUDIO_RE.test(name)) kind = "audio";
+    else if (DOC_RE.test(name)) kind = name.toLowerCase().startsWith("apuntes") ? "base_notes" : "doc";
+  }
+  if (!kind) return null;
+  const relPath = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+  return {
+    path: relPath && relPath.length > 0 ? relPath : name,
+    name,
+    kind,
+    sizeBytes: file.size,
+  };
+}
+
+function openBrowserFilePicker(opts: { directory?: boolean; accept?: string }): Promise<File[]> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    if (opts.directory) {
+      input.setAttribute("webkitdirectory", "");
+      input.setAttribute("directory", "");
+    } else if (opts.accept) {
+      input.accept = opts.accept;
+    }
+    let settled = false;
+    const finish = (list: File[]) => {
+      if (settled) return;
+      settled = true;
+      resolve(list);
+    };
+    input.onchange = () => finish(input.files ? Array.from(input.files) : []);
+    window.addEventListener("focus", () => window.setTimeout(() => finish([]), 350), { once: true });
+    input.click();
+  });
+}
+
+export async function pickFolderBrowserFiles(): Promise<{ folderName: string; files: DroppedFile[] } | null> {
+  const picked = await openBrowserFilePicker({ directory: true });
+  if (picked.length === 0) return null;
+  const firstRel = (picked[0] as File & { webkitRelativePath?: string }).webkitRelativePath || "";
+  const folderName = firstRel.includes("/") ? firstRel.split("/")[0] : "Carpeta seleccionada";
+  const files = picked
+    .map((f) => classifyBrowserFile(f))
+    .filter((item): item is DroppedFile => item !== null)
+    .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+  return { folderName, files };
+}
+
+export async function pickFilesBrowser(forcedKind?: FileKind): Promise<DroppedFile[]> {
+  const acceptByKind: Record<FileKind, string> = {
+    audio: ".mp3,.mp4,.m4a,.aac,.mka,.wav,.ogg,.opus,.flac,.webm,.wma",
+    base_notes: ".pdf,.docx,.txt,.md",
+    doc: ".pdf,.docx,.txt,.md",
+  };
+  const accept = forcedKind
+    ? acceptByKind[forcedKind]
+    : `${acceptByKind.audio},${acceptByKind.doc}`;
+  const picked = await openBrowserFilePicker({ accept });
+  return picked
+    .map((f) => classifyBrowserFile(f, forcedKind))
+    .filter((item): item is DroppedFile => item !== null);
+}
+
 export async function pickFolder(title = "Elegir carpeta de clase"): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   const selected = await openDialog({ directory: true, multiple: false, title });

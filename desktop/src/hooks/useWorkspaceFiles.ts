@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import { pickFiles, pickFilesByKind, pickFolder, scanPaths, subscribeFileDrop } from "@/services/engine.api";
+import {
+  isTauriRuntime,
+  pickFiles,
+  pickFilesBrowser,
+  pickFilesByKind,
+  pickFolder,
+  pickFolderBrowserFiles,
+  scanPaths,
+  subscribeFileDrop,
+} from "@/services/engine.api";
 import type { DroppedFile, FileKind } from "@/types/pipeline.types";
 
 export function useWorkspaceFiles() {
@@ -55,19 +64,37 @@ export function useWorkspaceFiles() {
   }, [ingestPaths]);
 
   const chooseFolder = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      const res = await pickFolderBrowserFiles();
+      if (!res) return;
+      setFolder(res.folderName);
+      setFiles(res.files);
+      setScanError(null);
+      return;
+    }
     const picked = await pickFolder();
     if (!picked) return;
     await ingestPaths([picked], picked);
   }, [ingestPaths]);
 
   const chooseFiles = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      const picked = await pickFilesBrowser();
+      if (picked.length > 0) mergeScanned(picked);
+      return;
+    }
     const picked = await pickFiles();
     if (picked.length === 0) return;
     await ingestPaths(picked);
-  }, [ingestPaths]);
+  }, [ingestPaths, mergeScanned]);
 
   const chooseFilesForKind = useCallback(
     async (kind: FileKind) => {
+      if (!isTauriRuntime()) {
+        const picked = await pickFilesBrowser(kind);
+        if (picked.length > 0) mergeScanned(picked);
+        return;
+      }
       const picked = await pickFilesByKind(kind);
       if (picked.length === 0) return;
       setScanning(true);
