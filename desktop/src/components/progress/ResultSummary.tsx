@@ -9,6 +9,8 @@ interface ResultSummaryProps {
 }
 
 export function ResultSummary({ result, onNewClass }: ResultSummaryProps) {
+  const outputs = result.outputs && result.outputs.length > 0 ? result.outputs : result.pdfs;
+
   return (
     <section className="rounded-lg border border-success/30 bg-surface-elevated p-5 dark:bg-surface-elevated-dark">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -16,7 +18,7 @@ export function ResultSummary({ result, onNewClass }: ResultSummaryProps) {
           <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" aria-hidden="true" />
           <div>
             <h3 className="text-base font-semibold text-ink dark:text-ink-dark">
-              {result.pdfs.length > 1 ? `${result.pdfs.length} PDFs generados` : "PDF generado correctamente"}
+              {outputs.length > 1 ? `${outputs.length} archivos generados` : "Archivo generado correctamente"}
             </h3>
             <p className="mt-0.5 text-sm tabular-nums text-ink-muted dark:text-ink-muted-dark">
               {result.audios} {result.audios === 1 ? "audio" : "audios"} ({formatDuration(result.audio_duration_sec)}) ·{" "}
@@ -37,32 +39,40 @@ export function ResultSummary({ result, onNewClass }: ResultSummaryProps) {
       </div>
 
       <ul className="mt-4 divide-y divide-border rounded-md border border-border dark:divide-border-dark dark:border-border-dark">
-        {result.pdfs.map((pdfPath) => (
-          <li key={pdfPath} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium text-ink dark:text-ink-dark">{basename(pdfPath)}</p>
-              <p className="truncate font-mono text-xs text-ink-muted dark:text-ink-muted-dark">{pdfPath}</p>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void revealLocalItem(pdfPath)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-border/40 dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark"
-              >
-                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                Abrir carpeta
-              </button>
-              <button
-                type="button"
-                onClick={() => void openLocalFile(pdfPath)}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover dark:bg-primary-dark"
-              >
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                Abrir PDF
-              </button>
-            </div>
-          </li>
-        ))}
+        {outputs.map((outPath) => {
+          const ext = basename(outPath).split(".").pop()?.toUpperCase() || "FILE";
+          return (
+            <li key={outPath} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-sm border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink-muted dark:border-border-dark dark:bg-surface-dark dark:text-ink-muted-dark">
+                    {ext}
+                  </span>
+                  <p className="truncate text-sm font-medium text-ink dark:text-ink-dark">{basename(outPath)}</p>
+                </div>
+                <p className="truncate font-mono text-xs text-ink-muted dark:text-ink-muted-dark">{outPath}</p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void revealLocalItem(outPath)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-border/40 dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                  Abrir carpeta
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void openLocalFile(outPath)}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover dark:bg-primary-dark"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  Abrir
+                </button>
+              </div>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

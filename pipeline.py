@@ -67,7 +67,7 @@ EXIT_TRANSIENT = 75
 EXIT_CONFIG = 78
 EXIT_CANCELLED = 130
 
-AUDIO_EXTS = {".mp3", ".mp4", ".m4a", ".aac", ".mka", ".wav", ".ogg", ".opus", ".flac", ".webm"}
+AUDIO_EXTS = {".mp3", ".mp4", ".m4a", ".aac", ".mka", ".wav", ".ogg", ".opus", ".flac", ".webm", ".mkv", ".mov"}
 DOC_EXTS = {".pdf", ".docx"}
 OUTPUT_PREFIX = "APUNTES_"
 TRANSCRIPT_PREFIX = "TRANSCRIPCION_"
@@ -83,6 +83,7 @@ FFMPEG_FILTER = (
     "dynaudnorm=f=150:g=15:p=0.9:m=10,"
     "loudnorm=I=-16:TP=-1.5:LRA=11"
 )
+FFMPEG_SILENCE_TRIM = "silenceremove=stop_periods=-1:stop_duration=7:stop_threshold=-45dB:stop_silence=3"
 
 RETRY_DELAYS = (5, 10, 15, 20)
 MODELS_CHAIN = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
@@ -267,6 +268,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--json", dest="json_out", action="store_true", help="Emite salida estructurada en JSON por stdout")
     parser.add_argument("--keep-md", action="store_true", help="Guarda tambien el archivo Markdown (.md) junto al PDF")
+    parser.add_argument(
+        "--formats",
+        nargs="+",
+        choices=("pdf", "docx", "obsidian", "notion"),
+        default=None,
+        help="Formatos de salida a generar (defecto: pdf)",
+    )
+    parser.add_argument("--no-trim-silence", action="store_true", help="Desactiva el recorte de silencios puros (>7s -> 3s) en ffmpeg")
     parser.add_argument("--apis", action="store_true", help="Abre el menu interactivo para gestionar claves de API")
     parser.add_argument("--add-api", action="store_true", help="Anade y verifica una nueva clave de API (API 1, API 2, ...)")
     parser.add_argument("--reset-key", action="store_true", help="Borra las claves de API guardadas antes de ejecutar")
@@ -2244,9 +2253,9 @@ def _run_ffmpeg_with_progress(
         raise RuntimeError(f"Error procesando {audio.name}: {stderr_out.strip()}")
 
 
-def _file_fingerprint(path: Path) -> str:
+def _file_fingerprint(path: Path, trim_silence: bool = True) -> str:
     st = path.stat()
-    raw = f"{path.name}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8")
+    raw = f"{path.name}|{st.st_size}|{int(st.st_mtime)}|trim={int(trim_silence)}".encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:10]
 
 
@@ -2256,16 +2265,19 @@ def _process_one_audio(
     clean_dir: Path,
     chunks_dir: Path,
     ui: PipelineUI,
+    trim_silence: bool = True,
 ) -> tuple[list[Path], float]:
     row_key = f"audio_{idx}"
     low_prio = subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
-    fp = _file_fingerprint(audio)
+    fp = _file_fingerprint(audio, trim_silence=trim_silence)
     clean_mp3 = clean_dir / f"{fp}_{audio.stem}_limpio.mp3"
 
     if not clean_mp3.exists():
         ui.update_row(row_key, "[accent]Procesando 0%[/]", "")
         in_dur = get_duration(audio)
         af_filter = build_adaptive_filter(audio, low_prio, in_dur=in_dur)
+        if trim_silence:
+            af_filter = f"{af_filter},{FFMPEG_SILENCE_TRIM}"
         clean_tmp = clean_mp3.with_suffix(".tmp.mp3")
         try:
             _run_ffmpeg_with_progress(
@@ -2324,6 +2336,7 @@ def clean_and_split_audios(
     max_workers: int,
     ui: PipelineUI,
     step_label: str = "Procesando",
+    trim_silence: bool = True,
 ) -> tuple[list[Path], float]:
     clean_dir = pipe_dir / "clean"
     chunks_dir = pipe_dir / "chunks"
@@ -2335,7 +2348,7 @@ def clean_and_split_audios(
     results: list[tuple[list[Path], float] | None] = [None] * len(audios)
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = {
-            pool.submit(_process_one_audio, idx, audio, clean_dir, chunks_dir, ui): idx - 1
+            pool.submit(_process_one_audio, idx, audio, clean_dir, chunks_dir, ui, trim_silence): idx - 1
             for idx, audio in enumerate(audios, 1)
         }
         for fut, pos in futures.items():
@@ -3118,6 +3131,141 @@ def export_pdf(md_text: str, pipe_dir: Path, pdf_path: Path):
         raise
 
 
+def _add_inline_runs(paragraph, text: str):
+    """Renderiza **negrita**, *cursiva* y `codigo` en un parrafo python-docx."""
+    token_re = re.compile(r"(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)")
+    pos = 0
+    for m in token_re.finditer(text):
+        if m.start() > pos:
+            paragraph.add_run(text[pos : m.start()])
+        tok = m.group(0)
+        if tok.startswith("**"):
+            run = paragraph.add_run(tok[2:-2])
+            run.bold = True
+        elif tok.startswith("*"):
+            run = paragraph.add_run(tok[1:-1])
+            run.italic = True
+        else:
+            run = paragraph.add_run(tok[1:-1])
+            run.font.name = "Consolas"
+        pos = m.end()
+    if pos < len(text):
+        paragraph.add_run(text[pos:])
+
+
+def export_docx(md_text: str, docx_path: Path):
+    """Exporta Markdown estructurado a Word (.docx) mediante python-docx."""
+    from docx import Document
+
+    doc = Document()
+    lines = md_text.splitlines()
+    i = 0
+    while i < len(lines):
+        raw = lines[i]
+        stripped = raw.strip()
+        if not stripped:
+            i += 1
+            continue
+
+        if stripped.startswith("```"):
+            code_lines: list[str] = []
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith("```"):
+                code_lines.append(lines[i])
+                i += 1
+            p = doc.add_paragraph()
+            run = p.add_run("\n".join(code_lines))
+            run.font.name = "Consolas"
+            i += 1
+            continue
+
+        if stripped.startswith("#"):
+            lvl = len(stripped) - len(stripped.lstrip("#"))
+            lvl = max(1, min(4, lvl))
+            doc.add_heading(stripped[lvl:].strip(), level=lvl)
+            i += 1
+            continue
+
+        if stripped.startswith("|") and i + 1 < len(lines) and re.match(r"^\|?[\s:|-]+\|", lines[i + 1].strip()):
+            tbl_rows: list[list[str]] = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                row_txt = lines[i].strip().strip("|")
+                if not re.match(r"^[\s:|-]+$", row_txt.replace("|", "")):
+                    tbl_rows.append([c.strip() for c in row_txt.split("|")])
+                i += 1
+            if tbl_rows:
+                cols = max(len(r) for r in tbl_rows)
+                table = doc.add_table(rows=len(tbl_rows), cols=cols)
+                table.style = "Table Grid"
+                for r_idx, row in enumerate(tbl_rows):
+                    for c_idx in range(cols):
+                        cell_txt = row[c_idx] if c_idx < len(row) else ""
+                        p = table.cell(r_idx, c_idx).paragraphs[0]
+                        _add_inline_runs(p, cell_txt)
+                        if r_idx == 0:
+                            for run in p.runs:
+                                run.bold = True
+            continue
+
+        if re.match(r"^[-*]\s+", stripped):
+            p = doc.add_paragraph(style="List Bullet")
+            _add_inline_runs(p, re.sub(r"^[-*]\s+", "", stripped))
+            i += 1
+            continue
+
+        if re.match(r"^\d+\.\s+", stripped):
+            p = doc.add_paragraph(style="List Number")
+            _add_inline_runs(p, re.sub(r"^\d+\.\s+", "", stripped))
+            i += 1
+            continue
+
+        if stripped.startswith(">"):
+            p = doc.add_paragraph()
+            p.paragraph_format.left_indent = 360000
+            _add_inline_runs(p, stripped.lstrip(">").strip())
+            i += 1
+            continue
+
+        p = doc.add_paragraph()
+        _add_inline_runs(p, stripped)
+        i += 1
+
+    tmp_docx = docx_path.with_suffix(".tmp.docx")
+    try:
+        doc.save(str(tmp_docx))
+        os.replace(tmp_docx, docx_path)
+    finally:
+        tmp_docx.unlink(missing_ok=True)
+
+
+def export_obsidian_md(md_text: str, out_path: Path, title: str, sibling_titles: list[str], mode: str):
+    """Exporta Markdown con frontmatter YAML y [[wikilinks]] para Obsidian."""
+    clean_body = re.sub(r'<span class="note">(.*?)</span>', r"> [!note]\n> \1", md_text, flags=re.DOTALL)
+    today = time.strftime("%Y-%m-%d")
+    safe_title = title.replace('"', "'")
+    lines = [
+        "---",
+        f'title: "{safe_title}"',
+        f"date: {today}",
+        f"mode: {mode}",
+        "tags: [clase2pdf, apuntes]",
+        "---",
+        "",
+        clean_body.strip(),
+    ]
+    others = [t for t in sibling_titles if t and t != title]
+    if others:
+        lines.extend(["", "## Temas relacionados", ""])
+        lines.extend(f"- [[{t}]]" for t in others)
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def export_notion_md(md_text: str, out_path: Path):
+    """Exporta Markdown limpio compatible con importacion directa a Notion."""
+    clean_body = re.sub(r'<span class="note">(.*?)</span>', r"> \1", md_text, flags=re.DOTALL)
+    out_path.write_text(clean_body.strip() + "\n", encoding="utf-8")
+
+
 def _sanitize_slug(raw: str) -> str:
     title = re.sub(r"[*`]", "", raw).strip()
     title = re.sub(r'[\\/:*?"<>|]+', "", title)
@@ -3614,7 +3762,12 @@ def main():
                 models_used.append(vocab_model)
 
             chunks, total_audio_sec = clean_and_split_audios(
-                audios, pipe_dir, max_workers, ui, step_label=f"Paso {1 + step_off}/{total_steps}"
+                audios,
+                pipe_dir,
+                max_workers,
+                ui,
+                step_label=f"Paso {1 + step_off}/{total_steps}",
+                trim_silence=not args.no_trim_silence,
             )
             transcripts, tx_models = transcribe_chunks(
                 pool, chunks, vocab, pipe_dir, ui, step_label=f"Paso {2 + step_off}/{total_steps}"
@@ -3862,38 +4015,72 @@ def main():
 
             synthesized = [item for item in synthesized_slots if item is not None]
 
-            ui.set_progress(description=f"Paso {3 + step_off}/{total_steps} · Creando PDF...", advance=1)
+            active_formats = list(dict.fromkeys(args.formats or ["pdf"]))
+            ui.set_progress(description=f"Paso {3 + step_off}/{total_steps} · Exportando...", advance=1)
             output_dir.mkdir(parents=True, exist_ok=True)
             generated_pdfs: list[Path] = []
-            for j_idx, (job, md_text) in enumerate(synthesized, 1):
+            generated_outputs: list[Path] = []
+            topic_titles: list[str] = []
+            topic_basenames: list[str] = []
+            for job, md_text in synthesized:
                 if len(synthesized) > 1 and job["title"]:
                     base_name = derive_subject_slug(f"# {job['title']}", fallback_name)
                 else:
                     base_name = derive_subject_slug(md_text, job["title"] or fallback_name)
-                pdf_out = unique_output_path(output_dir / f"{out_prefix}{base_name}.pdf")
-                ui.update_row("pdf", "[accent]Creando PDF...[/]", f"{j_idx}/{len(synthesized)}" if len(synthesized) > 1 else "")
-                export_pdf(md_text, pipe_dir, pdf_out)
-                if args.keep_md:
-                    pdf_out.with_suffix(".md").write_text(md_text, encoding="utf-8")
-                generated_pdfs.append(pdf_out)
+                topic_titles.append(job["title"] or base_name)
+                topic_basenames.append(base_name)
 
-            total_kb = sum(p.stat().st_size for p in generated_pdfs) / 1024
-            pdf_info = f"{len(generated_pdfs)} PDFs ({total_kb:.0f} KB)" if len(generated_pdfs) > 1 else f"{total_kb:.0f} KB"
-            ui.update_row("pdf", "[ok]✓ Listo[/]", pdf_info)
+            for j_idx, (job, md_text) in enumerate(synthesized, 1):
+                base_name = topic_basenames[j_idx - 1]
+                stem = f"{out_prefix}{base_name}"
+                ui.update_row("pdf", "[accent]Exportando...[/]", f"{j_idx}/{len(synthesized)}" if len(synthesized) > 1 else "")
+
+                if "pdf" in active_formats:
+                    pdf_out = unique_output_path(output_dir / f"{stem}.pdf")
+                    export_pdf(md_text, pipe_dir, pdf_out)
+                    generated_pdfs.append(pdf_out)
+                    generated_outputs.append(pdf_out)
+                    if args.keep_md and "obsidian" not in active_formats and "notion" not in active_formats:
+                        md_out = pdf_out.with_suffix(".md")
+                        md_out.write_text(md_text, encoding="utf-8")
+                        generated_outputs.append(md_out)
+
+                if "docx" in active_formats:
+                    docx_out = unique_output_path(output_dir / f"{stem}.docx")
+                    export_docx(md_text, docx_out)
+                    generated_outputs.append(docx_out)
+
+                if "obsidian" in active_formats:
+                    obs_name = f"{stem}.obsidian.md" if "notion" in active_formats else f"{stem}.md"
+                    obs_out = unique_output_path(output_dir / obs_name)
+                    export_obsidian_md(md_text, obs_out, topic_titles[j_idx - 1], topic_titles, output_mode)
+                    generated_outputs.append(obs_out)
+
+                if "notion" in active_formats:
+                    not_name = f"{stem}.notion.md" if "obsidian" in active_formats else f"{stem}.md"
+                    not_out = unique_output_path(output_dir / not_name)
+                    export_notion_md(md_text, not_out)
+                    generated_outputs.append(not_out)
+
+            total_kb = sum(p.stat().st_size for p in generated_outputs) / 1024
+            out_info = f"{len(generated_outputs)} archivos ({total_kb:.0f} KB)" if len(generated_outputs) > 1 else f"{total_kb:.0f} KB"
+            ui.update_row("pdf", "[ok]✓ Listo[/]", out_info)
             ui.set_progress(description="Terminado", advance=1)
 
         if not args.no_cleanup:
             cleanup_intermediate(pipe_dir)
         elapsed = time.time() - t0
         if args.json_out:
+            primary_file = generated_pdfs[0] if generated_pdfs else generated_outputs[0]
             emit_json(
                 "ok",
                 data={
-                    "pdf": str(generated_pdfs[0]),
-                    "pdfs": [str(p) for p in generated_pdfs],
+                    "pdf": str(primary_file),
+                    "pdfs": [str(p) for p in (generated_pdfs or generated_outputs)],
+                    "outputs": [str(p) for p in generated_outputs],
                     "output_dir": str(output_dir),
                     "mode": output_mode,
-                    "size_bytes": sum(p.stat().st_size for p in generated_pdfs),
+                    "size_bytes": sum(p.stat().st_size for p in generated_outputs),
                     "audios": len(audios),
                     "audio_duration_sec": round(total_audio_sec, 1),
                     "chunks": len(chunks),
@@ -3902,8 +4089,9 @@ def main():
                 warnings=[],
             )
         else:
+            display_list = generated_pdfs or generated_outputs
             render_summary(
-                generated_pdfs if len(generated_pdfs) > 1 else generated_pdfs[0],
+                display_list if len(display_list) > 1 else display_list[0],
                 audios, chunks, vocab, models_used, elapsed,
                 target_console=console, total_audio_sec=total_audio_sec, mode=output_mode,
             )

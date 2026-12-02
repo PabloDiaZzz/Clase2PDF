@@ -61,6 +61,22 @@ pub struct PipelineRunConfig {
     pub triage_threshold: f64,
     pub no_cleanup: bool,
     pub force_retranscribe: bool,
+    #[serde(default)]
+    pub formats: Vec<String>,
+    #[serde(default = "default_true")]
+    pub trim_silence: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioEstimate {
+    pub total_duration_sec: f64,
+    pub estimated_chunks: u32,
+    pub estimated_minutes: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -559,7 +575,7 @@ fn classify_file(path: &Path) -> Option<DroppedFile> {
     }
     let ext = path.extension()?.to_string_lossy().to_lowercase();
     let kind = match ext.as_str() {
-        "mp3" | "mp4" | "m4a" | "aac" | "mka" | "wav" | "ogg" | "opus" | "flac" | "webm" | "wma" => "audio",
+        "mp3" | "mp4" | "m4a" | "aac" | "mka" | "wav" | "ogg" | "opus" | "flac" | "webm" | "wma" | "mkv" | "mov" => "audio",
         "pdf" | "docx" | "txt" | "md" => {
             if name.to_lowercase().starts_with("apuntes") {
                 "base_notes"
@@ -663,6 +679,13 @@ pub async fn run_pipeline(
     }
     if config.force_retranscribe {
         args.push("--force-retranscribe".into());
+    }
+    if !config.formats.is_empty() {
+        args.push("--formats".into());
+        args.extend(config.formats);
+    }
+    if !config.trim_silence {
+        args.push("--no-trim-silence".into());
     }
 
     let mut cmd = build_engine_command(&app, &args)?;
@@ -879,4 +902,89 @@ pub async fn clear_error_log() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn resolve_ffprobe_path(app: &AppHandle) -> PathBuf {
+    if let Ok(res_dir) = app.path().resource_dir() {
+        for candidate in [
+            res_dir.join("resources").join("bin").join("ffprobe.exe"),
+            res_dir.join("bin").join("ffprobe.exe"),
+        ] {
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from("ffprobe")
+}
+
+#[tauri::command]
+pub async fn probe_audio_estimate(
+    app: AppHandle,
+    paths: Vec<String>,
+    chunk_minutes: u32,
+    key_count: u32,
+) -> Result<AudioEstimate, String> {
+    if paths.is_empty() {
+        return Ok(AudioEstimate {
+            total_duration_sec: 0.0,
+            estimated_chunks: 0,
+            estimated_minutes: 0,
+        });
+    }
+
+    let ffprobe_bin = resolve_ffprobe_path(&app);
+    let mut tasks = Vec::with_capacity(paths.len());
+    for p in paths {
+        let bin = ffprobe_bin.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut cmd = Command::new(bin);
+            cmd.args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                &p,
+            ]);
+            cmd.stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null());
+            #[cfg(windows)]
+            {
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            let Ok(out) = cmd.output().await else {
+                return 0.0_f64;
+            };
+            let txt = String::from_utf8_lossy(&out.stdout);
+            txt.trim().parse::<f64>().unwrap_or(0.0).max(0.0)
+        }));
+    }
+
+    let mut total_sec = 0.0_f64;
+    let mut file_count = 0_u32;
+    for handle in tasks {
+        file_count += 1;
+        if let Ok(dur) = handle.await {
+            total_sec += dur;
+        }
+    }
+
+    let chunk_sec = f64::from(chunk_minutes.max(5)) * 60.0;
+    let chunks_from_dur = if total_sec > 0.0 {
+        (total_sec / chunk_sec).ceil() as u32
+    } else {
+        file_count
+    };
+    let estimated_chunks = chunks_from_dur.max(file_count);
+    let workers = key_count.clamp(1, 3) as f64;
+    let waves = (f64::from(estimated_chunks) / workers).ceil();
+    let est_secs = (total_sec / 60.0) * 1.2 + waves * 35.0 + 25.0;
+    let estimated_minutes = (est_secs / 60.0).ceil().max(1.0) as u32;
+
+    Ok(AudioEstimate {
+        total_duration_sec: (total_sec * 10.0).round() / 10.0,
+        estimated_chunks,
+        estimated_minutes,
+    })
 }

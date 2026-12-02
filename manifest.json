@@ -1,13 +1,14 @@
 {
   "version": "2.1.1",
-  "pipeline_sha256": "0759b624ec6c1ec6cc67b61f6879d4b958fe6f1ac928d920810785880d2e0f5c",
+  "pipeline_sha256": "7af49b3bb85de68502bc649697789b40aa1dccf45110dd027d1667a381632fe6",
   "bat_sha256": "75c8a43caad3b08aa4864b3f415ac10577fa5db1c92e48b0c7c8127e990fd3ed",
-  "req_hash": "290b402b91c112a5",
+  "req_hash": "c4fae9df569d1d50",
   "requirements": [
     "google-genai",
     "rich",
     "questionary",
     "pypdf",
+    "python-docx",
     "fpdf2"
   ],
   "instructions_sha256": "a838fd5c52c1bd2321de1a75c707b627f6c7d80a5f6e4b8a8a2df041d0aba302"

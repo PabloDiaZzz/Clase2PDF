@@ -10,6 +10,7 @@ import { DropZone, type StudioLayoutMode } from "@/components/studio/DropZone";
 import { FileGroupCanvas } from "@/components/studio/FileGroupCanvas";
 import { FileTableView } from "@/components/studio/FileTableView";
 import { useApiKeys } from "@/hooks/useApiKeys";
+import { useAudioEstimate } from "@/hooks/useAudioEstimate";
 import { useErrorLog } from "@/hooks/useErrorLog";
 import { usePipelineRun } from "@/hooks/usePipelineRun";
 import { useTheme } from "@/hooks/useTheme";
@@ -21,6 +22,8 @@ const DEFAULT_OPTIONS: StudioOptions = {
   mode: "apuntes",
   outputDir: null,
   keepMd: false,
+  formats: ["pdf"],
+  trimSilence: true,
   model: "",
   maxWorkers: 3,
   chunkMinutes: 20,
@@ -41,6 +44,11 @@ export function App() {
   const [studioLayout, setStudioLayout] = useState<StudioLayoutMode>("nodes");
   const [options, setOptions] = useState<StudioOptions>(DEFAULT_OPTIONS);
   const errorLog = useErrorLog(activeView === "logs");
+  const audioEstimate = useAudioEstimate(
+    workspace.audios.map((a) => a.path),
+    options.chunkMinutes,
+    apiKeys.keys.length,
+  );
 
   const updateOptions = useCallback((patch: Partial<StudioOptions>) => {
     setOptions((prev) => ({ ...prev, ...patch }));
@@ -63,6 +71,8 @@ export function App() {
       triageThreshold: options.triageThreshold,
       noCleanup: options.noCleanup,
       forceRetranscribe: options.forceRetranscribe,
+      formats: options.formats,
+      trimSilence: options.trimSilence,
     });
   }, [options, pipeline, workspace.audios, workspace.baseNotes, workspace.docs, workspace.folder]);
 
@@ -147,6 +157,8 @@ export function App() {
                 docCount={workspace.docs.length + workspace.baseNotes.length}
                 keyCount={apiKeys.keys.length}
                 isRunning={pipeline.status === "running"}
+                estimate={audioEstimate.estimate}
+                estimating={audioEstimate.estimating}
                 onStart={handleStartPipeline}
                 onGoToKeys={() => setActiveView("keys")}
               />

@@ -3,12 +3,14 @@ import { useState } from "react";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { cn } from "@/lib/cn";
 import { pickFolder } from "@/services/engine.api";
-import { AVAILABLE_MODELS, type OutputMode } from "@/types/pipeline.types";
+import { AVAILABLE_MODELS, type ExportFormat, type OutputMode } from "@/types/pipeline.types";
 
 export interface StudioOptions {
   mode: OutputMode;
   outputDir: string | null;
   keepMd: boolean;
+  formats: ExportFormat[];
+  trimSilence: boolean;
   model: string;
   maxWorkers: number;
   chunkMinutes: number;
@@ -107,24 +109,74 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
         ) : null}
       </div>
 
-      <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2.5 text-sm dark:border-border-dark">
-        <span className="flex items-center gap-1.5 font-medium text-ink dark:text-ink-dark">
-          <label htmlFor="keep-md-checkbox" className="cursor-pointer">
-            Guardar también Markdown (.md)
-          </label>
+      <div>
+        <div className="mb-1.5 flex items-center gap-1.5">
+          <span className="text-sm font-medium text-ink dark:text-ink-dark">Exportar en</span>
           <InfoTip
-            label="Guardar Markdown"
-            what="Exporta el texto fuente en .md junto al PDF final."
-            when="Actívalo si piensas editar los apuntes luego en Obsidian, Notion o VS Code."
+            label="Exportar en"
+            what="Formatos que se generan al terminar usando el mismo texto de salida (0 gasto extra de IA)."
+            when="Marca varios si quieres estudiar en PDF y también importar los apuntes a Word, Obsidian o Notion."
           />
-        </span>
-        <input
-          id="keep-md-checkbox"
-          type="checkbox"
-          checked={options.keepMd}
-          onChange={(e) => onChange({ keepMd: e.target.checked })}
-          className="h-4 w-4 cursor-pointer accent-primary"
-        />
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {(
+            [
+              {
+                id: "pdf",
+                label: "PDF",
+                what: "Documento maquetado listo para imprimir, subrayar o leer en tablet.",
+                when: "Déjalo marcado casi siempre como formato principal.",
+              },
+              {
+                id: "docx",
+                label: "Word (.docx)",
+                what: "Documento editable compatible con Microsoft Word y Google Docs.",
+                when: "Actívalo si vas a modificar el formato o combinarlo con otros trabajos.",
+              },
+              {
+                id: "obsidian",
+                label: "Obsidian (.md)",
+                what: "Markdown con propiedades YAML arriba y [[enlaces]] entre temas si salen varios archivos.",
+                when: "Ideal si guardas tus apuntes en un vault de Obsidian.",
+              },
+              {
+                id: "notion",
+                label: "Notion (.md)",
+                what: "Markdown limpio sin etiquetas HTML para importar directo en Notion.",
+                when: "Úsalo para arrastrar el .md dentro de una página de Notion.",
+              },
+            ] as const
+          ).map((fmt) => {
+            const checked = options.formats.includes(fmt.id);
+            const toggleFormat = () => {
+              if (checked && options.formats.length === 1) return;
+              const next = checked
+                ? options.formats.filter((f) => f !== fmt.id)
+                : [...options.formats, fmt.id];
+              onChange({ formats: next });
+            };
+            return (
+              <div
+                key={fmt.id}
+                className="flex items-center justify-between gap-1.5 rounded-md border border-border px-2.5 py-2 text-xs dark:border-border-dark"
+              >
+                <span className="flex min-w-0 items-center gap-1 font-medium text-ink dark:text-ink-dark">
+                  <label htmlFor={`fmt-${fmt.id}`} className="cursor-pointer truncate">
+                    {fmt.label}
+                  </label>
+                  <InfoTip label={fmt.label} align="left" what={fmt.what} when={fmt.when} />
+                </span>
+                <input
+                  id={`fmt-${fmt.id}`}
+                  type="checkbox"
+                  checked={checked}
+                  onChange={toggleFormat}
+                  className="h-4 w-4 shrink-0 cursor-pointer accent-primary"
+                />
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       <div className="border-t border-border pt-3 dark:border-border-dark">
@@ -212,6 +264,26 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
                   className="w-full rounded-md border border-border bg-surface px-2.5 py-1.5 font-mono text-sm tabular-nums text-ink dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark"
                 />
               </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-xs text-ink dark:text-ink-dark">
+              <span className="flex items-center gap-1.5">
+                <label htmlFor="trim-silence-checkbox" className="cursor-pointer">
+                  Recortar silencios (&gt;7s → 3s)
+                </label>
+                <InfoTip
+                  label="Recortar silencios"
+                  what="Detecta silencios puros (<= -45 dB) de más de 7 segundos y los reduce a 3 segundos antes de subir el audio."
+                  when="Mantenlo activo para ahorrar tokens y tiempo en pausas largas de pizarra; desactívalo solo si necesitas marcas de tiempo exactas."
+                />
+              </span>
+              <input
+                id="trim-silence-checkbox"
+                type="checkbox"
+                checked={options.trimSilence}
+                onChange={(e) => onChange({ trimSilence: e.target.checked })}
+                className="h-4 w-4 cursor-pointer accent-primary"
+              />
             </div>
 
             <div className="flex items-center justify-between gap-2 text-xs text-ink dark:text-ink-dark">

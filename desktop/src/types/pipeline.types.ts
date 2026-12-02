@@ -3,6 +3,13 @@ import { z } from "zod";
 export type OutputMode = "apuntes" | "transcripcion";
 export type FileKind = "audio" | "doc" | "base_notes";
 export type AppView = "studio" | "progress" | "keys" | "logs";
+export type ExportFormat = "pdf" | "docx" | "obsidian" | "notion";
+
+export interface AudioEstimate {
+  totalDurationSec: number;
+  estimatedChunks: number;
+  estimatedMinutes: number;
+}
 
 export interface ErrorLogPayload {
   exists: boolean;
@@ -45,6 +52,8 @@ export interface PipelineRunConfig {
   triageThreshold: number;
   noCleanup: boolean;
   forceRetranscribe: boolean;
+  formats: ExportFormat[];
+  trimSilence: boolean;
 }
 
 export const PipelineRowEventSchema = z.object({
@@ -74,6 +83,7 @@ export type PipelineNdjsonEvent = z.infer<typeof PipelineNdjsonEventSchema>;
 export interface PipelineResultData {
   pdf: string;
   pdfs: string[];
+  outputs?: string[];
   output_dir: string;
   mode: OutputMode;
   size_bytes: number;

@@ -1,10 +1,15 @@
 import { Play } from "lucide-react";
+import { InfoTip } from "@/components/ui/InfoTip";
+import { formatDuration } from "@/lib/format";
+import type { AudioEstimate } from "@/types/pipeline.types";
 
 interface ActionFooterProps {
   audioCount: number;
   docCount: number;
   keyCount: number;
   isRunning: boolean;
+  estimate: AudioEstimate | null;
+  estimating: boolean;
   onStart: () => void;
   onGoToKeys: () => void;
 }
@@ -14,6 +19,8 @@ export function ActionFooter({
   docCount,
   keyCount,
   isRunning,
+  estimate,
+  estimating,
   onStart,
   onGoToKeys,
 }: ActionFooterProps) {
@@ -29,6 +36,24 @@ export function ActionFooter({
           {docCount === 1 ? "documento" : "documentos"} · {keyCount}{" "}
           {keyCount === 1 ? "clave API" : "claves API"}
         </span>
+        {audioCount > 0 && (estimating || estimate) ? (
+          <span className="inline-flex items-center gap-1 rounded-sm border border-border bg-surface px-2 py-0.5 font-mono text-xs tabular-nums dark:border-border-dark dark:bg-surface-dark">
+            {estimating && !estimate ? (
+              "Calculando duración…"
+            ) : estimate && estimate.totalDurationSec > 0 ? (
+              <>
+                {formatDuration(estimate.totalDurationSec)} · {estimate.estimatedChunks}{" "}
+                {estimate.estimatedChunks === 1 ? "bloque" : "bloques"} · ~{estimate.estimatedMinutes} min
+                <InfoTip
+                  label="Estimación previa"
+                  align="left"
+                  what="Duración total medida con ffprobe, bloques estimados y tiempo aproximado según tus claves API activas."
+                  when="Orientativo antes de empezar: puedes bajar los minutos por bloque o añadir más claves para acelerar."
+                />
+              </>
+            ) : null}
+          </span>
+        ) : null}
         {missingKeys ? (
           <button
             type="button"

@@ -7,6 +7,7 @@ import {
   PipelineNdjsonEventSchema,
   type ApiKeyEntry,
   type ApiTestResult,
+  type AudioEstimate,
   type DroppedFile,
   type ErrorLogPayload,
   type FileKind,
@@ -66,7 +67,7 @@ export async function scanPaths(paths: string[]): Promise<DroppedFile[]> {
   return invoke<DroppedFile[]>("scan_paths", { paths });
 }
 
-const AUDIO_RE = /\.(mp3|mp4|m4a|aac|mka|wav|ogg|opus|flac|webm|wma)$/i;
+const AUDIO_RE = /\.(mp3|mp4|m4a|aac|mka|wav|ogg|opus|flac|webm|wma|mkv|mov)$/i;
 const DOC_RE = /\.(pdf|docx|txt|md)$/i;
 
 function classifyBrowserFile(file: File, forcedKind?: FileKind): DroppedFile | null {
@@ -126,7 +127,7 @@ export async function pickFolderBrowserFiles(): Promise<{ folderName: string; fi
 
 export async function pickFilesBrowser(forcedKind?: FileKind): Promise<DroppedFile[]> {
   const acceptByKind: Record<FileKind, string> = {
-    audio: ".mp3,.mp4,.m4a,.aac,.mka,.wav,.ogg,.opus,.flac,.webm,.wma",
+    audio: ".mp3,.mp4,.m4a,.aac,.mka,.wav,.ogg,.opus,.flac,.webm,.wma,.mkv,.mov",
     base_notes: ".pdf,.docx,.txt,.md",
     doc: ".pdf,.docx,.txt,.md",
   };
@@ -166,6 +167,8 @@ export async function pickFiles(): Promise<string[]> {
           "flac",
           "webm",
           "wma",
+          "mkv",
+          "mov",
           "pdf",
           "docx",
           "txt",
@@ -184,7 +187,7 @@ export async function pickFilesByKind(kind: FileKind): Promise<string[]> {
     audio: {
       title: "Añadir audios o vídeos de clase",
       name: "Audios y vídeos",
-      extensions: ["mp3", "mp4", "m4a", "aac", "mka", "wav", "ogg", "opus", "flac", "webm", "wma"],
+      extensions: ["mp3", "mp4", "m4a", "aac", "mka", "wav", "ogg", "opus", "flac", "webm", "wma", "mkv", "mov"],
     },
     base_notes: {
       title: "Añadir apuntes base",
@@ -294,4 +297,28 @@ export async function readErrorLog(): Promise<ErrorLogPayload> {
 export async function clearErrorLog(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("clear_error_log");
+}
+
+export async function probeAudioEstimate(
+  paths: string[],
+  chunkMinutes: number,
+  keyCount: number,
+): Promise<AudioEstimate> {
+  if (paths.length === 0) {
+    return { totalDurationSec: 0, estimatedChunks: 0, estimatedMinutes: 0 };
+  }
+  if (!isTauriRuntime()) {
+    const mockSec = paths.length * 1450;
+    const chunks = Math.max(paths.length, Math.ceil(mockSec / (Math.max(5, chunkMinutes) * 60)));
+    return {
+      totalDurationSec: mockSec,
+      estimatedChunks: chunks,
+      estimatedMinutes: Math.max(1, Math.ceil(chunks / Math.max(1, Math.min(3, keyCount)))),
+    };
+  }
+  return invoke<AudioEstimate>("probe_audio_estimate", {
+    paths,
+    chunkMinutes,
+    keyCount,
+  });
 }
