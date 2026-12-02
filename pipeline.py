@@ -51,7 +51,7 @@ THEME = Theme(
 )
 console = Console(theme=THEME)
 
-APP_VERSION = "2.0.2"
+APP_VERSION = "2.0.3"
 
 
 def _load_genai():
@@ -190,8 +190,17 @@ def emit_json(status: str, data=None, error=None, warnings=None):
         payload["error"] = error
     if warnings is not None:
         payload["warnings"] = warnings
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    line = json.dumps(payload, ensure_ascii=True) + "\n"
+    try:
+        buf = getattr(sys.stdout, "buffer", None)
+        if buf is not None:
+            buf.write(line.encode("utf-8"))
+            buf.flush()
+        else:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+    except OSError:
+        pass
 
 
 def _write_error_log(exc: BaseException) -> Path | None:
@@ -1050,7 +1059,7 @@ class PipelineUI:
     def _emit_jsonl(self, payload: dict):
         if self._jsonl is not None:
             try:
-                self._jsonl.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                self._jsonl.write(json.dumps(payload, ensure_ascii=True) + "\n")
                 self._jsonl.flush()
             except Exception:
                 pass
