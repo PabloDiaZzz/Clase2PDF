@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MarkdownEditorModal } from "@/components/editor/MarkdownEditorModal";
 import { HistoryView } from "@/components/history/HistoryView";
 import { ApiKeysView } from "@/components/keys/ApiKeysView";
@@ -64,8 +64,9 @@ export function App() {
   }>({ open: false, mdPaths: [], outputDir: "" });
 
   const errorLog = useErrorLog(activeView === "logs");
+  const audioPaths = useMemo(() => workspace.audios.map((a) => a.path), [workspace.audios]);
   const audioEstimate = useAudioEstimate(
-    workspace.audios.map((a) => a.path),
+    audioPaths,
     options.chunkMinutes,
     apiKeys.keys.length,
   );
@@ -156,6 +157,9 @@ export function App() {
     if (pipeline.status === "done") {
       queue.markDone(queue.activeJobId);
     } else if (pipeline.status === "error") {
+      if (pipeline.error?.code === "CANCELLED") {
+        queue.setQueueRunning(false);
+      }
       queue.markError(queue.activeJobId, pipeline.error?.message || "Error");
     }
   }, [history, pipeline.error, pipeline.result, pipeline.status, queue]);
@@ -280,7 +284,10 @@ export function App() {
                 elapsedSec={pipeline.elapsedSec}
                 result={pipeline.result}
                 error={pipeline.error}
-                onCancel={() => void pipeline.cancel()}
+                onCancel={() => {
+                  queue.setQueueRunning(false);
+                  void pipeline.cancel();
+                }}
                 onBackToStudio={handleBackToStudio}
                 onOpenLogs={() => setActiveView("logs")}
                 onEditMarkdown={

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { probeAudioEstimate } from "@/services/engine.api";
 import type { AudioEstimate } from "@/types/pipeline.types";
 
@@ -6,10 +6,13 @@ export function useAudioEstimate(paths: string[], chunkMinutes: number, keyCount
   const [estimate, setEstimate] = useState<AudioEstimate | null>(null);
   const [estimating, setEstimating] = useState(false);
 
+  const pathsRef = useRef(paths);
+  pathsRef.current = paths;
   const pathsKey = paths.join("|");
 
   useEffect(() => {
-    if (paths.length === 0) {
+    const currentPaths = pathsRef.current;
+    if (currentPaths.length === 0) {
       setEstimate(null);
       setEstimating(false);
       return;
@@ -18,7 +21,7 @@ export function useAudioEstimate(paths: string[], chunkMinutes: number, keyCount
     let cancelled = false;
     setEstimating(true);
     const timer = window.setTimeout(() => {
-      void probeAudioEstimate(paths, chunkMinutes, keyCount)
+      void probeAudioEstimate(currentPaths, chunkMinutes, keyCount)
         .then((res) => {
           if (!cancelled) setEstimate(res);
         })
@@ -34,7 +37,7 @@ export function useAudioEstimate(paths: string[], chunkMinutes: number, keyCount
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [pathsKey, chunkMinutes, keyCount, paths]);
+  }, [pathsKey, chunkMinutes, keyCount]);
 
   return { estimate, estimating };
 }

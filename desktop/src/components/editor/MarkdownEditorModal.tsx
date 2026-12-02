@@ -38,12 +38,22 @@ export function MarkdownEditorModal({
 
   useEffect(() => {
     if (!open || !selectedPath) return;
+    let cancelled = false;
     setLoading(true);
     setError(null);
     void readTextFile(selectedPath)
-      .then((txt) => setContent(txt))
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
-      .finally(() => setLoading(false));
+      .then((txt) => {
+        if (!cancelled) setContent(txt);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open, selectedPath]);
 
   useEffect(() => {

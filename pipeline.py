@@ -2178,10 +2178,17 @@ def probe_audio_stats(path: Path, low_prio: int = 0, in_dur: float | None = None
     return i_lufs, lra, lra_low
 
 
-def build_adaptive_filter(audio: Path, low_prio: int = 0, in_dur: float | None = None) -> str:
+def build_adaptive_filter(
+    audio: Path,
+    low_prio: int = 0,
+    in_dur: float | None = None,
+    trim_silence: bool = True,
+) -> str:
     """Calcula pre-ganancia por LUFS, limitador anti-tecleo/golpes y afftdn adaptado al audio."""
     stats = probe_audio_stats(audio, low_prio, in_dur=in_dur)
     if stats is None:
+        if trim_silence:
+            return FFMPEG_FILTER.replace(",dynaudnorm=", f",{FFMPEG_SILENCE_TRIM},dynaudnorm=")
         return FFMPEG_FILTER
     i_lufs, lra, lra_low = stats
     pre_gain = max(-18.0, min(24.0, -32.0 - i_lufs))
@@ -2197,6 +2204,7 @@ def build_adaptive_filter(audio: Path, low_prio: int = 0, in_dur: float | None =
         nr = 20
         nf = max(-45.0, min(-24.0, lra_low_post + 12.0))
 
+    silence_part = f"{FFMPEG_SILENCE_TRIM}," if trim_silence else ""
     return (
         f"highpass=f=85,lowpass=f=7800,"
         f"volume={pre_gain:.1f}dB,"
@@ -2205,6 +2213,7 @@ def build_adaptive_filter(audio: Path, low_prio: int = 0, in_dur: float | None =
         f"afftdn=nr={nr}:nf={nf:.0f}:tn=1,"
         f"equalizer=f=300:t=q:w=1.0:g=-3,"
         f"equalizer=f=2800:t=q:w=1.2:g=3,"
+        f"{silence_part}"
         f"dynaudnorm=f=200:g=21:p=0.9:m=10,"
         f"loudnorm=I=-16:TP=-1.5:LRA=11"
     )
@@ -2282,9 +2291,7 @@ def _process_one_audio(
     if not clean_mp3.exists():
         ui.update_row(row_key, "[accent]Procesando 0%[/]", "")
         in_dur = get_duration(audio)
-        af_filter = build_adaptive_filter(audio, low_prio, in_dur=in_dur)
-        if trim_silence:
-            af_filter = f"{af_filter},{FFMPEG_SILENCE_TRIM}"
+        af_filter = build_adaptive_filter(audio, low_prio, in_dur=in_dur, trim_silence=trim_silence)
         clean_tmp = clean_mp3.with_suffix(".tmp.mp3")
         try:
             _run_ffmpeg_with_progress(
@@ -2615,7 +2622,7 @@ def disambiguate_chunk_terms(
                     "term_choice": {
                         "type": "choice",
                         "instructions": f"Listen to the audio clip and pick which term was actually spoken instead of '{orig}'.",
-                        "options": options,
+                        "criteria": options,
                     }
                 },
                 f"Desambiguar {chunk_label} #{idx_s + 1}",
@@ -2833,11 +2840,16 @@ def transcribe_chunks(
 
     results: list[str | None] = [None] * len(chunks)
     pending: list[tuple[int, Path, bool]] = []
+    tx_suffix = (
+        f"_ex{hashlib.sha256(extra_instructions.strip().encode('utf-8')).hexdigest()[:8]}"
+        if extra_instructions.strip()
+        else ""
+    )
 
     # Barrido previo: purgar fisicamente caches corruptas/vacias antes de transcribir
     for i, chunk in enumerate(chunks, 1):
         row_key = f"tx_{i}"
-        tx_file = tx_dir / f"{chunk.stem}.txt"
+        tx_file = tx_dir / f"{chunk.stem}{tx_suffix}.txt"
         if tx_file.exists():
             try:
                 raw_cached = tx_file.read_text(encoding="utf-8")
@@ -2865,7 +2877,7 @@ def transcribe_chunks(
         pre_up=None,
     ) -> tuple[str, str]:
         row_key = f"tx_{i}"
-        tx_file = tx_dir / f"{chunk.stem}.txt"
+        tx_file = tx_dir / f"{chunk.stem}{tx_suffix}.txt"
         ui.update_row(row_key, "[accent]Transcribiendo...[/]", "")
         up_item = pre_up
         if up_item is None:
@@ -3456,9 +3468,9 @@ def export_docx(md_text: str, docx_path: Path):
             continue
 
         if stripped.startswith("#"):
-            lvl = len(stripped) - len(stripped.lstrip("#"))
-            lvl = max(1, min(4, lvl))
-            doc.add_heading(stripped[lvl:].strip(), level=lvl)
+            raw_lvl = len(stripped) - len(stripped.lstrip("#"))
+            lvl = max(1, min(4, raw_lvl))
+            doc.add_heading(stripped[raw_lvl:].strip(), level=lvl)
             i += 1
             continue
 
@@ -3802,7 +3814,7 @@ def main():
         temp_pipe = get_runtime_dir() / "render_tmp"
         temp_pipe.mkdir(parents=True, exist_ok=True)
         active_fmts = list(dict.fromkeys(args.formats or ["pdf"]))
-        stem = re.sub(r"_\d{8,}$", "", md_src.stem) or md_src.stem
+        stem = re.sub(r"_\d{8,}(?:_\d+)?$", "", md_src.stem) or md_src.stem
         rendered: list[Path] = []
         if "pdf" in active_fmts:
             p_out = unique_output_path(out_dir / f"{stem}.pdf")
@@ -4265,6 +4277,7 @@ def main():
                         "style_only": job["style_only"],
                         "tx": job_txs,
                         "files": file_sigs,
+                        "extra_instructions": extra_instr,
                     },
                     ensure_ascii=False,
                     sort_keys=True,
