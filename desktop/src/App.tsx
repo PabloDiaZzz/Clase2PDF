@@ -207,8 +207,8 @@ export function App() {
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {activeView === "studio" ? (
             <>
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
-                <div className="flex-1 overflow-y-auto p-5">
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+                <div className="flex-1 p-5 lg:min-h-0 lg:overflow-y-auto">
                   <div className="mx-auto flex max-w-3xl flex-col gap-4">
                     <DropZone
                       hasFiles={workspace.files.length > 0}

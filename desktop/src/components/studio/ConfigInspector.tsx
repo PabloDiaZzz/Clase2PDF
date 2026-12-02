@@ -40,7 +40,7 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
   };
 
   return (
-    <aside className="flex w-full shrink-0 flex-col gap-5 border-t border-border bg-surface-elevated p-4 lg:w-80 lg:border-t-0 lg:border-l dark:border-border-dark dark:bg-surface-elevated-dark">
+    <aside className="flex w-full shrink-0 flex-col gap-5 border-t border-border bg-surface-elevated p-4 pb-8 lg:min-h-0 lg:w-80 lg:overflow-y-auto lg:border-t-0 lg:border-l dark:border-border-dark dark:bg-surface-elevated-dark">
       <div>
         <div className="mb-2 flex items-center gap-1.5">
           <span className="text-sm font-semibold text-ink dark:text-ink-dark">Formato de salida</span>
