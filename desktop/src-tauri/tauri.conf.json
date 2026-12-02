@@ -47,7 +47,8 @@
         "installMode": "currentUser",
         "languages": [
           "Spanish"
-        ]
+        ],
+        "installerHooks": "./nsis/hooks.nsh"
       }
     }
   },
