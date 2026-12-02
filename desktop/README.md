@@ -40,5 +40,6 @@ El workflow [.github/workflows/release-desktop.yml](../.github/workflows/release
 ## Invariants
 - Las claves API se envían por `stdin` (`--add-api-key -`), nunca por argumentos de línea de comandos.
 - En producción no se abre ninguna consola negra (`CREATE_NO_WINDOW`).
+- El instalador NSIS ejecuta `src-tauri/nsis/hooks.nsh` (`NSIS_HOOK_PREINSTALL`) para cerrar instancias previas de `Clase2PDF.exe`, `clase2pdf-engine.exe` y `ffmpeg.exe` antes de actualizar.
 - Si hay una nueva versión en GitHub Releases al iniciar, la actualización es obligatoria (modal bloqueante con descarga, instalación y reinicio automático).
 - El motor mantiene compatibilidad total con la CLI raíz (`pipeline.py`).
