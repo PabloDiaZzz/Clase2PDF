@@ -104,7 +104,7 @@ export function NavRail({
           )}
           <span className="hidden md:inline">{theme === "dark" ? "Tema claro" : "Tema oscuro"}</span>
         </button>
-        <p className="hidden px-2.5 font-mono text-xs text-ink-muted md:block dark:text-ink-muted-dark">v2.0.3</p>
+        <p className="hidden px-2.5 font-mono text-xs text-ink-muted md:block dark:text-ink-muted-dark">v2.1.0</p>
       </div>
     </aside>
   );
