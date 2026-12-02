@@ -1,5 +1,6 @@
 import { ChevronDown, FolderOutput } from "lucide-react";
 import { useState } from "react";
+import { InfoTip } from "@/components/ui/InfoTip";
 import { cn } from "@/lib/cn";
 import { pickFolder } from "@/services/engine.api";
 import { AVAILABLE_MODELS, type OutputMode } from "@/types/pipeline.types";
@@ -33,7 +34,14 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
   return (
     <aside className="flex w-full shrink-0 flex-col gap-5 border-t border-border bg-surface-elevated p-4 lg:w-80 lg:border-t-0 lg:border-l dark:border-border-dark dark:bg-surface-elevated-dark">
       <div>
-        <span className="mb-2 block text-sm font-semibold text-ink dark:text-ink-dark">Formato de salida</span>
+        <div className="mb-2 flex items-center gap-1.5">
+          <span className="text-sm font-semibold text-ink dark:text-ink-dark">Formato de salida</span>
+          <InfoTip
+            label="Formato de salida"
+            what="Apuntes sintetiza la clase en temas, definiciones y ejemplos; Transcripción conserva todo lo dicho de forma literal."
+            when="Usa Apuntes para estudiar directo o Transcripción si quieres cada palabra exacta."
+          />
+        </div>
         <div className="grid grid-cols-2 rounded-md border border-border bg-surface p-1 dark:border-border-dark dark:bg-surface-dark">
           {(
             [
@@ -67,7 +75,14 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
       </div>
 
       <div>
-        <span className="mb-1.5 block text-sm font-medium text-ink dark:text-ink-dark">Carpeta de salida</span>
+        <div className="mb-1.5 flex items-center gap-1.5">
+          <span className="text-sm font-medium text-ink dark:text-ink-dark">Carpeta de salida</span>
+          <InfoTip
+            label="Carpeta de salida"
+            what="Directorio donde se guardarán los PDF (y .md opcionales) generados."
+            when="Cámbialo si quieres guardar todos los apuntes en una carpeta distinta a la de los audios."
+          />
+        </div>
         <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1 rounded-md border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-ink-muted dark:border-border-dark dark:bg-surface-dark dark:text-ink-muted-dark">
             <span className="block truncate">{options.outputDir ?? "Misma carpeta de los audios"}</span>
@@ -92,15 +107,25 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
         ) : null}
       </div>
 
-      <label className="flex cursor-pointer items-center justify-between gap-3 rounded-md border border-border px-3 py-2.5 text-sm dark:border-border-dark">
-        <span className="font-medium text-ink dark:text-ink-dark">Guardar también Markdown (.md)</span>
+      <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2.5 text-sm dark:border-border-dark">
+        <span className="flex items-center gap-1.5 font-medium text-ink dark:text-ink-dark">
+          <label htmlFor="keep-md-checkbox" className="cursor-pointer">
+            Guardar también Markdown (.md)
+          </label>
+          <InfoTip
+            label="Guardar Markdown"
+            what="Exporta el texto fuente en .md junto al PDF final."
+            when="Actívalo si piensas editar los apuntes luego en Obsidian, Notion o VS Code."
+          />
+        </span>
         <input
+          id="keep-md-checkbox"
           type="checkbox"
           checked={options.keepMd}
           onChange={(e) => onChange({ keepMd: e.target.checked })}
-          className="h-4 w-4 accent-primary"
+          className="h-4 w-4 cursor-pointer accent-primary"
         />
-      </label>
+      </div>
 
       <div className="border-t border-border pt-3 dark:border-border-dark">
         <button
@@ -119,9 +144,16 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
         {advancedOpen ? (
           <div className="mt-3 flex flex-col gap-3 text-sm">
             <div>
-              <label htmlFor="model-select" className="mb-1 block text-xs font-medium text-ink-muted dark:text-ink-muted-dark">
-                Modelo principal
-              </label>
+              <div className="mb-1 flex items-center gap-1.5">
+                <label htmlFor="model-select" className="text-xs font-medium text-ink-muted dark:text-ink-muted-dark">
+                  Modelo principal
+                </label>
+                <InfoTip
+                  label="Modelo principal"
+                  what="Prioriza un modelo concreto de Gemini; si falla o se satura, rota automáticamente al resto de la cadena."
+                  when="Déjalo en Automático salvo que quieras forzar un modelo específico."
+                />
+              </div>
               <select
                 id="model-select"
                 value={options.model}
@@ -138,9 +170,17 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
 
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label htmlFor="workers-input" className="mb-1 block text-xs font-medium text-ink-muted dark:text-ink-muted-dark">
-                  Workers paralelos
-                </label>
+                <div className="mb-1 flex items-center gap-1">
+                  <label htmlFor="workers-input" className="text-xs font-medium text-ink-muted dark:text-ink-muted-dark">
+                    Workers paralelos
+                  </label>
+                  <InfoTip
+                    label="Workers paralelos"
+                    align="left"
+                    what="Número máximo de bloques o temas procesados a la vez repartidos entre tus claves API."
+                    when="Bájalo a 1 si solo tienes una clave gratuita y te da errores 429; súbelo si tienes 3+ claves."
+                  />
+                </div>
                 <input
                   id="workers-input"
                   type="number"
@@ -152,9 +192,16 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
                 />
               </div>
               <div>
-                <label htmlFor="chunk-input" className="mb-1 block text-xs font-medium text-ink-muted dark:text-ink-muted-dark">
-                  Bloque (min)
-                </label>
+                <div className="mb-1 flex items-center gap-1">
+                  <label htmlFor="chunk-input" className="text-xs font-medium text-ink-muted dark:text-ink-muted-dark">
+                    Bloque (min)
+                  </label>
+                  <InfoTip
+                    label="Duración de bloque"
+                    what="Duración máxima de cada fragmento en el que ffmpeg divide los audios largos antes de subirlos."
+                    when="Usa 10-15 min si una clase es muy densa o falla por límite de tokens; 20 min es el estándar."
+                  />
+                </div>
                 <input
                   id="chunk-input"
                   type="number"
@@ -167,20 +214,37 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
               </div>
             </div>
 
-            <label className="flex cursor-pointer items-center justify-between gap-2 text-xs text-ink dark:text-ink-dark">
-              <span>Usar triaje gratuito (gemini-decision-1)</span>
+            <div className="flex items-center justify-between gap-2 text-xs text-ink dark:text-ink-dark">
+              <span className="flex items-center gap-1.5">
+                <label htmlFor="decisions-checkbox" className="cursor-pointer">
+                  Usar triaje gratuito (gemini-decision-1)
+                </label>
+                <InfoTip
+                  label="Triaje gratuito"
+                  what="Evalúa qué documentos o bloques de PDFs escaneados tratan realmente sobre la clase antes de enviarlos al modelo principal."
+                  when="Mantenlo activo para ahorrar cuota cuando metas muchos temarios o PDFs largos; desactívalo solo si quieres forzar envío completo."
+                />
+              </span>
               <input
+                id="decisions-checkbox"
                 type="checkbox"
                 checked={!options.noDecisions}
                 onChange={(e) => onChange({ noDecisions: !e.target.checked })}
-                className="h-4 w-4 accent-primary"
+                className="h-4 w-4 cursor-pointer accent-primary"
               />
-            </label>
+            </div>
 
             {!options.noDecisions ? (
               <div>
                 <div className="mb-1 flex items-center justify-between text-xs text-ink-muted dark:text-ink-muted-dark">
-                  <label htmlFor="threshold-range">Umbral de relevancia</label>
+                  <span className="flex items-center gap-1.5">
+                    <label htmlFor="threshold-range">Umbral de relevancia</label>
+                    <InfoTip
+                      label="Umbral de relevancia"
+                      what="Probabilidad mínima (0.10–0.90) para incluir un documento o bloque en el procesamiento."
+                      when="Bájalo (0.30) si descarta material útil; súbelo (0.65) si quieres filtrar más estricto."
+                    />
+                  </span>
                   <span className="font-mono tabular-nums">{options.triageThreshold.toFixed(2)}</span>
                 </div>
                 <input
@@ -196,25 +260,45 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
               </div>
             ) : null}
 
-            <label className="flex cursor-pointer items-center justify-between gap-2 text-xs text-ink dark:text-ink-dark">
-              <span>Conservar carpeta temporal (.clase_pipeline)</span>
+            <div className="flex items-center justify-between gap-2 text-xs text-ink dark:text-ink-dark">
+              <span className="flex items-center gap-1.5">
+                <label htmlFor="cleanup-checkbox" className="cursor-pointer">
+                  Conservar carpeta temporal (.clase_pipeline)
+                </label>
+                <InfoTip
+                  label="Conservar carpeta temporal"
+                  what="Evita borrar los audios limpios y transcripciones parciales en .clase_pipeline al terminar."
+                  when="Útil si luego quieres regenerar los apuntes en otro modo sin volver a transcribir."
+                />
+              </span>
               <input
+                id="cleanup-checkbox"
                 type="checkbox"
                 checked={options.noCleanup}
                 onChange={(e) => onChange({ noCleanup: e.target.checked })}
-                className="h-4 w-4 accent-primary"
+                className="h-4 w-4 cursor-pointer accent-primary"
               />
-            </label>
+            </div>
 
-            <label className="flex cursor-pointer items-center justify-between gap-2 text-xs text-ink dark:text-ink-dark">
-              <span>Forzar re-transcripción desde cero</span>
+            <div className="flex items-center justify-between gap-2 text-xs text-ink dark:text-ink-dark">
+              <span className="flex items-center gap-1.5">
+                <label htmlFor="retranscribe-checkbox" className="cursor-pointer">
+                  Forzar re-transcripción desde cero
+                </label>
+                <InfoTip
+                  label="Forzar re-transcripción"
+                  what="Ignora las transcripciones cacheadas de ejecuciones anteriores y vuelve a transcribir todos los bloques."
+                  when="Úsalo si cambiaste de modelo, añadiste vocabulario nuevo o notas algún fallo en la caché previa."
+                />
+              </span>
               <input
+                id="retranscribe-checkbox"
                 type="checkbox"
                 checked={options.forceRetranscribe}
                 onChange={(e) => onChange({ forceRetranscribe: e.target.checked })}
-                className="h-4 w-4 accent-primary"
+                className="h-4 w-4 cursor-pointer accent-primary"
               />
-            </label>
+            </div>
           </div>
         ) : null}
       </div>

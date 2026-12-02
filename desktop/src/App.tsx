@@ -77,9 +77,8 @@ export function App() {
         status={updater.status}
         version={updater.version}
         progress={updater.progress}
-        dismissed={updater.dismissed}
-        onInstall={() => void updater.installAndRelaunch()}
-        onDismiss={updater.dismiss}
+        error={updater.error}
+        onRetry={updater.retry}
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">

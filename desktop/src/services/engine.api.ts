@@ -57,7 +57,7 @@ export async function scanPaths(paths: string[]): Promise<DroppedFile[]> {
     return paths.map((p) => {
       const name = p.split(/[\\/]/).pop() ?? p;
       const lower = name.toLowerCase();
-      const isAudio = /\.(mp3|wav|m4a|ogg|flac|aac|wma|webm)$/i.test(lower);
+      const isAudio = /\.(mp3|mp4|m4a|aac|mka|wav|ogg|opus|flac|webm|wma)$/i.test(lower);
       const kind = isAudio ? "audio" : lower.startsWith("apuntes") ? "base_notes" : "doc";
       return { path: p, name, kind };
     });
@@ -80,7 +80,23 @@ export async function pickFiles(): Promise<string[]> {
     filters: [
       {
         name: "Audios y documentos",
-        extensions: ["mp3", "wav", "m4a", "ogg", "flac", "aac", "wma", "webm", "pdf", "docx", "txt", "md"],
+        extensions: [
+          "mp3",
+          "mp4",
+          "m4a",
+          "aac",
+          "mka",
+          "wav",
+          "ogg",
+          "opus",
+          "flac",
+          "webm",
+          "wma",
+          "pdf",
+          "docx",
+          "txt",
+          "md",
+        ],
       },
     ],
   });

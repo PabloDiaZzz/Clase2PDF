@@ -67,7 +67,7 @@ export function DropZone({
         Arrastra aquí la carpeta de clase o tus archivos
       </h2>
       <p className="mt-1 max-w-md text-sm text-ink-muted dark:text-ink-muted-dark">
-        Compatible con audios MP3, WAV, M4A, OGG y documentos PDF, DOCX, TXT o Markdown.
+        Compatible con audios/vídeos MP3, MP4, M4A, WAV, OGG, OPUS y documentos PDF, DOCX, TXT o Markdown.
       </p>
       <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
         <button

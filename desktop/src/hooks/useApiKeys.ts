@@ -9,46 +9,6 @@ export function useApiKeys() {
   const [testing, setTesting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const items = await listApis();
-      setKeys(items);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const add = useCallback(
-    async (rawKey: string, verify: boolean) => {
-      setError(null);
-      await addApiKey(rawKey.trim(), verify);
-      await refresh();
-    },
-    [refresh],
-  );
-
-  const remove = useCallback(
-    async (slot: number) => {
-      setError(null);
-      await deleteApi(slot);
-      setTestMap((prev) => {
-        const next = { ...prev };
-        delete next[slot];
-        return next;
-      });
-      await refresh();
-    },
-    [refresh],
-  );
-
   const runTests = useCallback(async () => {
     setTesting(true);
     setError(null);
@@ -65,6 +25,52 @@ export function useApiKeys() {
       setTesting(false);
     }
   }, []);
+
+  const refresh = useCallback(
+    async (autoTest = false) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const items = await listApis();
+        setKeys(items);
+        if (autoTest && items.length > 0) {
+          void runTests();
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [runTests],
+  );
+
+  useEffect(() => {
+    void refresh(true);
+  }, [refresh]);
+
+  const add = useCallback(
+    async (rawKey: string, verify: boolean) => {
+      setError(null);
+      await addApiKey(rawKey.trim(), verify);
+      await refresh(true);
+    },
+    [refresh],
+  );
+
+  const remove = useCallback(
+    async (slot: number) => {
+      setError(null);
+      await deleteApi(slot);
+      setTestMap((prev) => {
+        const next = { ...prev };
+        delete next[slot];
+        return next;
+      });
+      await refresh(false);
+    },
+    [refresh],
+  );
 
   return {
     keys,

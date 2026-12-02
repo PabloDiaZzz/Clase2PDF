@@ -53,20 +53,26 @@ def main():
     manifest_path = repo_root / "manifest.json"
     manifest_path.write_bytes((json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
 
-    # Sincronizar copia local en OneDrive y %LOCALAPPDATA%\Clase2PDF
-    onedrive_bat = Path(r"C:\Users\pablo\OneDrive\Desktop\Clase2PDF\procesar_clase.bat")
-    if onedrive_bat.parent.exists():
-        shutil.copyfile(bat_path, onedrive_bat)
-        if ins_path.exists():
-            shutil.copyfile(ins_path, onedrive_bat.parent / "INSTRUCCIONES.md")
+    # Sincronizar copia local en OneDrive y %LOCALAPPDATA%\Clase2PDF (no bloqueante)
+    try:
+        onedrive_bat = Path(r"C:\Users\pablo\OneDrive\Desktop\Clase2PDF\procesar_clase.bat")
+        if onedrive_bat.parent.exists():
+            shutil.copyfile(bat_path, onedrive_bat)
+            if ins_path.exists():
+                shutil.copyfile(ins_path, onedrive_bat.parent / "INSTRUCCIONES.md")
+    except OSError:
+        pass
 
-    local_rt = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "Clase2PDF"
-    local_rt.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(pipeline_path, local_rt / "pipeline.py")
-    (local_rt / ".pipe_hash").write_text(pipe_sha[:16] + "\n", encoding="ascii")
-    (local_rt / ".req_pkgs").write_text(" ".join(REQUIREMENTS) + "\n", encoding="ascii")
-    (local_rt / ".req_hash_want").write_text(req_hash + "\n", encoding="ascii")
-    (local_rt / ".req_hash_done").write_text(req_hash + "\n", encoding="ascii")
+    try:
+        local_rt = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "Clase2PDF"
+        local_rt.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(pipeline_path, local_rt / "pipeline.py")
+        (local_rt / ".pipe_hash").write_text(pipe_sha[:16] + "\n", encoding="ascii")
+        (local_rt / ".req_pkgs").write_text(" ".join(REQUIREMENTS) + "\n", encoding="ascii")
+        (local_rt / ".req_hash_want").write_text(req_hash + "\n", encoding="ascii")
+        (local_rt / ".req_hash_done").write_text(req_hash + "\n", encoding="ascii")
+    except OSError:
+        pass
 
     print(
         f"MANIFEST_OK v={manifest['version']} pipe={pipe_sha[:12]} bat={bat_sha[:12]} "

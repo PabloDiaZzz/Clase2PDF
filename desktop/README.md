@@ -9,7 +9,7 @@ Aplicación de escritorio Windows autocontenida construida con **Tauri v2 + Reac
 - `src/services/engine.api.ts` — Puente único hacia comandos Tauri (`list_apis`, `add_api_key`, `test_apis`, `delete_api`, `scan_paths`, `run_pipeline`, `cancel_pipeline`, `read_error_log`, `clear_error_log`) con fallback de previsualización en navegador.
 - `src/hooks/` — `useTheme`, `useApiKeys`, `useWorkspaceFiles`, `usePipelineRun`, `useUpdater`, `useErrorLog`.
 - `src/components/` — `layout/` (`NavRail`, `UpdateBanner`), `studio/` (`DropZone`, `FileList`, `ConfigInspector`, `ActionFooter`), `progress/` (`RunProgressView`, `StageTable`, `ResultSummary`), `keys/` (`ApiKeysView`, `AddKeyModal`), `logs/` (`ErrorLogView`).
-- `src-tauri/src/engine.rs` — Resolución de sidecar (o `%LOCALAPPDATA%\Clase2PDF\venv` en desarrollo), limpieza automática en producción de artefactos legacy del `.bat` (`venv/`, `pipeline.py`, `procesar_clase.bat`, `manifest.json`, `.pipe_hash`, `.req_*`, `.env_ready*`) conservando `api_key*.dpapi` y `last_error.log`, inyección de `resources/bin` en `PATH`, `CREATE_NO_WINDOW`, streaming NDJSON de `stderr` y lectura en vivo de `last_error.log`.
+- `src-tauri/src/engine.rs` — Resolución de sidecar (o `%LOCALAPPDATA%\Clase2PDF\venv` en desarrollo), gestión nativa instantánea de claves API en Rust (Windows DPAPI FFI + verificación HTTP paralela con `reqwest`), limpieza automática en producción de artefactos legacy del `.bat` (`venv/`, `pipeline.py`, `procesar_clase.bat`, `manifest.json`, `.pipe_hash`, `.req_*`, `.env_ready*`) conservando `api_key*.dpapi` y `last_error.log`, inyección de `resources/bin` en `PATH`, `CREATE_NO_WINDOW`, streaming NDJSON de `stderr` y lectura en vivo de `last_error.log`.
 
 ## Local Development
 ```powershell
@@ -40,4 +40,5 @@ El workflow [.github/workflows/release-desktop.yml](../.github/workflows/release
 ## Invariants
 - Las claves API se envían por `stdin` (`--add-api-key -`), nunca por argumentos de línea de comandos.
 - En producción no se abre ninguna consola negra (`CREATE_NO_WINDOW`).
+- Si hay una nueva versión en GitHub Releases al iniciar, la actualización es obligatoria (modal bloqueante con descarga, instalación y reinicio automático).
 - El motor mantiene compatibilidad total con la CLI raíz (`pipeline.py`).

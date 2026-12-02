@@ -1,5 +1,6 @@
 import { ExternalLink, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import { InfoTip } from "@/components/ui/InfoTip";
 import { openExternalUrl } from "@/services/engine.api";
 
 interface AddKeyModalProps {
@@ -82,9 +83,17 @@ export function AddKeyModal({ open, onClose, onSave }: AddKeyModalProps) {
 
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 flex flex-col gap-3">
           <div>
-            <label htmlFor="api-key-input" className="mb-1 block text-xs font-medium text-ink dark:text-ink-dark">
-              Clave API
-            </label>
+            <div className="mb-1 flex items-center gap-1.5">
+              <label htmlFor="api-key-input" className="text-xs font-medium text-ink dark:text-ink-dark">
+                Clave API
+              </label>
+              <InfoTip
+                label="Clave API"
+                align="left"
+                what="Token personal de Google AI Studio. Puedes añadir varias claves de proyectos distintos para evitar límites 429."
+                when="Pega aquí cada clave nueva que quieras sumar al pool."
+              />
+            </div>
             <input
               id="api-key-input"
               type="password"
@@ -96,15 +105,24 @@ export function AddKeyModal({ open, onClose, onSave }: AddKeyModalProps) {
             />
           </div>
 
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-muted dark:text-ink-muted-dark">
+          <div className="flex items-center gap-2 text-xs text-ink-muted dark:text-ink-muted-dark">
             <input
+              id="verify-key-checkbox"
               type="checkbox"
               checked={verify}
               onChange={(e) => setVerify(e.target.checked)}
-              className="h-4 w-4 accent-primary"
+              className="h-4 w-4 cursor-pointer accent-primary"
             />
-            Verificar conexión online antes de guardar
-          </label>
+            <label htmlFor="verify-key-checkbox" className="cursor-pointer">
+              Verificar conexión online antes de guardar
+            </label>
+            <InfoTip
+              label="Verificar clave online"
+              align="left"
+              what="Hace una petición mínima de prueba a Gemini para confirmar que la clave funciona."
+              when="Déjalo marcado salvo que estés sin conexión o quieras guardarla igual."
+            />
+          </div>
 
           {error ? (
             <p role="alert" className="text-xs font-medium text-danger">

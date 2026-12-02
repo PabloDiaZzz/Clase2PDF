@@ -1,4 +1,5 @@
 import { ArrowLeftRight, FileAudio, FileText, NotebookPen, X } from "lucide-react";
+import { InfoTip } from "@/components/ui/InfoTip";
 import { formatBytes } from "@/lib/format";
 import type { DroppedFile } from "@/types/pipeline.types";
 
@@ -13,6 +14,8 @@ interface FileListProps {
 interface FileGroupProps {
   title: string;
   subtitle: string;
+  tipWhat: string;
+  tipWhen: string;
   items: DroppedFile[];
   icon: typeof FileAudio;
   allowRoleToggle?: boolean;
@@ -24,6 +27,8 @@ interface FileGroupProps {
 function FileGroup({
   title,
   subtitle,
+  tipWhat,
+  tipWhen,
   items,
   icon: Icon,
   allowRoleToggle,
@@ -39,6 +44,7 @@ function FileGroup({
         <div className="flex items-center gap-2">
           <Icon className="h-4 w-4 text-primary dark:text-primary-dark" aria-hidden="true" />
           <h3 className="text-sm font-semibold text-ink dark:text-ink-dark">{title}</h3>
+          <InfoTip label={title} align="left" what={tipWhat} when={tipWhen} />
           <span className="rounded-sm bg-surface px-1.5 py-0.5 font-mono text-xs tabular-nums text-ink-muted dark:bg-surface-dark dark:text-ink-muted-dark">
             {items.length}
           </span>
@@ -91,6 +97,8 @@ export function FileList({ audios, baseNotes, docs, onRemove, onToggleDocRole }:
       <FileGroup
         title="Audios de clase"
         subtitle="Se limpian y transcriben en orden"
+        tipWhat="Grabaciones de voz o vídeo que ffmpeg limpia y transcribe bloque a bloque."
+        tipWhen="Incluye aquí todos los audios de la sesión en el orden correcto."
         items={audios}
         icon={FileAudio}
         onRemove={onRemove}
@@ -99,6 +107,8 @@ export function FileList({ audios, baseNotes, docs, onRemove, onToggleDocRole }:
       <FileGroup
         title="Apuntes base"
         subtitle="Se integran y completan con la clase"
+        tipWhat="Apuntes previos que sirven de esqueleto para ampliarlos y corregirlos con la explicación del profesor."
+        tipWhen="Úsalo cuando ya tengas un PDF/DOCX de apuntes y quieras fusionarlo con la clase."
         items={baseNotes}
         icon={NotebookPen}
         allowRoleToggle
@@ -109,6 +119,8 @@ export function FileList({ audios, baseNotes, docs, onRemove, onToggleDocRole }:
       <FileGroup
         title="Guías y temarios"
         subtitle="Referencia para terminología y estructura"
+        tipWhat="Diapositivas, boletines o temarios usados para extraer vocabulario técnico y ordenar los temas."
+        tipWhen="Déjalo como guía cuando sea material de apoyo del profesor y no apuntes que quieras reescribir."
         items={docs}
         icon={FileText}
         allowRoleToggle

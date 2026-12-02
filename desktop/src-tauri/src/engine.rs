@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
@@ -217,134 +217,338 @@ fn build_engine_command(app: &AppHandle, extra_args: &[String]) -> Result<Comman
     Ok(cmd)
 }
 
-fn parse_cli_error(stdout_text: &str, stderr_text: &str) -> String {
-    if let Ok(val) = serde_json::from_str::<Value>(stdout_text.trim()) {
-        if let Some(err) = val.get("error") {
-            let msg = err.get("message").and_then(Value::as_str).unwrap_or("Error");
-            let fix = err.get("fix").and_then(Value::as_str).unwrap_or("");
-            return if fix.is_empty() {
-                msg.to_string()
-            } else {
-                format!("{msg} {fix}")
-            };
-        }
+#[cfg(windows)]
+mod win_dpapi {
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
     }
-    let fallback = stderr_text.trim();
-    if fallback.is_empty() {
-        "El motor devolvió un error inesperado.".to_string()
-    } else {
-        fallback.to_string()
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(
+            data_in: *const DataBlob,
+            data_descr: *const u16,
+            optional_entropy: *const DataBlob,
+            reserved: *mut c_void,
+            prompt_struct: *mut c_void,
+            flags: u32,
+            data_out: *mut DataBlob,
+        ) -> i32;
+
+        fn CryptUnprotectData(
+            data_in: *const DataBlob,
+            data_descr: *mut *mut u16,
+            optional_entropy: *const DataBlob,
+            reserved: *mut c_void,
+            prompt_struct: *mut c_void,
+            flags: u32,
+            data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(hmem: *mut c_void) -> *mut c_void;
+    }
+
+    pub fn protect(data: &[u8]) -> Result<Vec<u8>, String> {
+        let mut in_buf = data.to_vec();
+        let in_blob = DataBlob {
+            cb_data: u32::try_from(in_buf.len()).map_err(|_| "Clave demasiado larga.".to_string())?,
+            pb_data: in_buf.as_mut_ptr(),
+        };
+        let mut out_blob = DataBlob {
+            cb_data: 0,
+            pb_data: null_mut(),
+        };
+        let ok = unsafe {
+            CryptProtectData(
+                &in_blob,
+                null(),
+                null(),
+                null_mut(),
+                null_mut(),
+                0,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 {
+            return Err("No se pudo cifrar la clave con DPAPI.".to_string());
+        }
+        let result = unsafe {
+            std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec()
+        };
+        unsafe {
+            LocalFree(out_blob.pb_data.cast::<c_void>());
+        }
+        Ok(result)
+    }
+
+    pub fn unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+        let mut in_buf = data.to_vec();
+        let in_blob = DataBlob {
+            cb_data: u32::try_from(in_buf.len()).map_err(|_| "Archivo DPAPI corrupto.".to_string())?,
+            pb_data: in_buf.as_mut_ptr(),
+        };
+        let mut out_blob = DataBlob {
+            cb_data: 0,
+            pb_data: null_mut(),
+        };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &in_blob,
+                null_mut(),
+                null(),
+                null_mut(),
+                null_mut(),
+                0,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 {
+            return Err("No se pudo descifrar la clave con DPAPI.".to_string());
+        }
+        let result = unsafe {
+            std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec()
+        };
+        unsafe {
+            LocalFree(out_blob.pb_data.cast::<c_void>());
+        }
+        Ok(result)
     }
 }
 
-async fn run_json_command(
-    app: &AppHandle,
-    args: Vec<String>,
-    stdin_payload: Option<String>,
-) -> Result<Value, String> {
-    let mut cmd = build_engine_command(app, &args)?;
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    if stdin_payload.is_some() {
-        cmd.stdin(Stdio::piped());
+#[cfg(not(windows))]
+mod win_dpapi {
+    pub fn protect(data: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(data.to_vec())
+    }
+    pub fn unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(data.to_vec())
+    }
+}
+
+fn sanitize_api_key(raw: &str) -> String {
+    raw.trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn is_valid_api_key_format(key: &str) -> bool {
+    key.len() >= 20 && key.bytes().all(|b| b.is_ascii_graphic())
+}
+
+fn mask_api_key(key: &str) -> String {
+    if key.len() >= 10 {
+        format!("{}...{}", &key[..4], &key[key.len() - 4..])
     } else {
-        cmd.stdin(Stdio::null());
+        "****".to_string()
+    }
+}
+
+fn api_key_path(dir: &Path, slot: u64) -> PathBuf {
+    if slot <= 1 {
+        dir.join("api_key.dpapi")
+    } else {
+        dir.join(format!("api_key_{slot}.dpapi"))
+    }
+}
+
+fn read_saved_api_keys_native() -> Vec<(u64, PathBuf, String)> {
+    let Some(dir) = runtime_appdata_dir() else {
+        return Vec::new();
+    };
+    if !dir.is_dir() {
+        return Vec::new();
     }
 
-    let mut child = cmd.spawn().map_err(|e| format!("No se pudo iniciar el motor: {e}"))?;
-    if let Some(payload) = stdin_payload {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(payload.as_bytes()).await;
-            let _ = stdin.shutdown().await;
+    let mut candidates: Vec<(u64, PathBuf)> = Vec::new();
+    let primary = dir.join("api_key.dpapi");
+    if primary.is_file() {
+        candidates.push((1, primary));
+    }
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if let Some(rest) = name.strip_prefix("api_key_").and_then(|s| s.strip_suffix(".dpapi")) {
+                if let Ok(slot) = rest.parse::<u64>() {
+                    if slot >= 2 {
+                        candidates.push((slot, p));
+                    }
+                }
+            }
         }
     }
+    candidates.sort_by_key(|(slot, _)| *slot);
 
-    let out = child
-        .wait_with_output()
-        .await
-        .map_err(|e| format!("Error esperando al motor: {e}"))?;
-    let stdout_text = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr_text = String::from_utf8_lossy(&out.stderr).to_string();
-
-    if !out.status.success() {
-        return Err(parse_cli_error(&stdout_text, &stderr_text));
+    let mut valid = Vec::new();
+    for (slot, path) in candidates {
+        let Ok(raw_bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(plain) = win_dpapi::unprotect(&raw_bytes) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(plain) else {
+            continue;
+        };
+        let key = sanitize_api_key(&text);
+        if is_valid_api_key_format(&key) {
+            valid.push((slot, path, key));
+        }
     }
+    valid
+}
 
-    serde_json::from_str::<Value>(stdout_text.trim())
-        .map_err(|e| format!("Respuesta JSON inválida del motor: {e}"))
+async fn test_single_api_key_http(client: &reqwest::Client, key: &str) -> (bool, String) {
+    let resp = client
+        .get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1")
+        .header("x-goog-api-key", key)
+        .send()
+        .await;
+
+    match resp {
+        Ok(r) if r.status().is_success() => (true, String::new()),
+        Ok(r) => {
+            let status = r.status();
+            let body = r.text().await.unwrap_or_default();
+            if let Ok(val) = serde_json::from_str::<Value>(&body) {
+                if let Some(msg) = val
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(Value::as_str)
+                {
+                    let short: String = msg.lines().next().unwrap_or(msg).chars().take(180).collect();
+                    return (false, format!("{status}: {short}"));
+                }
+            }
+            (false, format!("HTTP {status}"))
+        }
+        Err(e) => {
+            let short: String = e.to_string().chars().take(180).collect();
+            (false, short)
+        }
+    }
 }
 
 #[tauri::command]
-pub async fn list_apis(app: AppHandle) -> Result<Vec<ApiKeyEntry>, String> {
-    let val = run_json_command(&app, vec!["--list-apis".into(), "--json".into()], None).await?;
-    let keys = val
-        .get("data")
-        .and_then(|d| d.get("keys"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    Ok(keys
+pub async fn list_apis() -> Result<Vec<ApiKeyEntry>, String> {
+    let saved = read_saved_api_keys_native();
+    Ok(saved
         .into_iter()
-        .filter_map(|item| {
-            Some(ApiKeyEntry {
-                slot: item.get("slot")?.as_u64()?,
-                masked: item.get("masked")?.as_str()?.to_string(),
-            })
+        .map(|(slot, _, key)| ApiKeyEntry {
+            slot,
+            masked: mask_api_key(&key),
         })
         .collect())
 }
 
 #[tauri::command]
-pub async fn add_api_key(app: AppHandle, key: String, verify: bool) -> Result<AddApiKeyResponse, String> {
-    let mut args = vec!["--add-api-key".into(), "-".into(), "--json".into()];
-    if !verify {
-        args.push("--no-verify-key".into());
+pub async fn add_api_key(key: String, verify: bool) -> Result<AddApiKeyResponse, String> {
+    let cleaned = sanitize_api_key(&key);
+    if !is_valid_api_key_format(&cleaned) {
+        return Err("La clave de API no es válida (vacía, muy corta o con espacios).".to_string());
     }
-    let val = run_json_command(&app, args, Some(key)).await?;
-    let data = val.get("data").ok_or("Respuesta sin datos.")?;
+
+    let existing = read_saved_api_keys_native();
+    for (slot, _, ex_key) in &existing {
+        if ex_key == &cleaned {
+            return Ok(AddApiKeyResponse {
+                slot: *slot,
+                total_keys: existing.len() as u64,
+            });
+        }
+    }
+
+    if verify {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+            .map_err(|e| format!("No se pudo crear cliente HTTP: {e}"))?;
+        let (ok, err_msg) = test_single_api_key_http(&client, &cleaned).await;
+        if !ok {
+            return Err(format!("La clave no pasó la verificación online: {err_msg}"));
+        }
+    }
+
+    let dir = runtime_appdata_dir().ok_or("No se encontró LOCALAPPDATA.")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("No se pudo crear carpeta de claves: {e}"))?;
+
+    let slot = if !existing.iter().any(|(s, _, _)| *s == 1) {
+        1
+    } else {
+        existing.iter().map(|(s, _, _)| *s).max().unwrap_or(1) + 1
+    };
+
+    let encrypted = win_dpapi::protect(cleaned.as_bytes())?;
+    let target = api_key_path(&dir, slot);
+    std::fs::write(&target, encrypted).map_err(|e| format!("No se pudo guardar la clave: {e}"))?;
+
     Ok(AddApiKeyResponse {
-        slot: data.get("slot").and_then(Value::as_u64).unwrap_or(1),
-        total_keys: data.get("total_keys").and_then(Value::as_u64).unwrap_or(1),
+        slot,
+        total_keys: (existing.len() + 1) as u64,
     })
 }
 
 #[tauri::command]
-pub async fn test_apis(app: AppHandle) -> Result<Vec<ApiTestResult>, String> {
-    let mut cmd = build_engine_command(&app, &["--test-apis".into(), "--json".into()])?;
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
-    let out = cmd.output().await.map_err(|e| format!("Error probando claves: {e}"))?;
-    let stdout_text = String::from_utf8_lossy(&out.stdout).to_string();
-
-    if let Ok(val) = serde_json::from_str::<Value>(stdout_text.trim()) {
-        if let Some(results) = val.get("data").and_then(|d| d.get("results")).and_then(Value::as_array) {
-            return Ok(results
-                .iter()
-                .filter_map(|item| {
-                    Some(ApiTestResult {
-                        slot: item.get("slot")?.as_u64()?,
-                        masked: item.get("masked")?.as_str()?.to_string(),
-                        ok: item.get("ok")?.as_bool()?,
-                        error: item.get("error").and_then(Value::as_str).unwrap_or("").to_string(),
-                    })
-                })
-                .collect());
-        }
+pub async fn test_apis() -> Result<Vec<ApiTestResult>, String> {
+    let saved = read_saved_api_keys_native();
+    if saved.is_empty() {
+        return Ok(Vec::new());
     }
 
-    Err(parse_cli_error(
-        &stdout_text,
-        &String::from_utf8_lossy(&out.stderr),
-    ))
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|e| format!("No se pudo crear cliente HTTP: {e}"))?;
+
+    let mut tasks = Vec::with_capacity(saved.len());
+    for (slot, _, key) in saved {
+        let cli = client.clone();
+        tasks.push(tokio::spawn(async move {
+            let masked = mask_api_key(&key);
+            let (ok, error) = test_single_api_key_http(&cli, &key).await;
+            ApiTestResult {
+                slot,
+                masked,
+                ok,
+                error,
+            }
+        }));
+    }
+
+    let mut results = Vec::with_capacity(tasks.len());
+    for handle in tasks {
+        if let Ok(item) = handle.await {
+            results.push(item);
+        }
+    }
+    results.sort_by_key(|r| r.slot);
+    Ok(results)
 }
 
 #[tauri::command]
-pub async fn delete_api(app: AppHandle, slot: u64) -> Result<(), String> {
-    let _ = run_json_command(
-        &app,
-        vec!["--delete-api".into(), slot.to_string(), "--json".into()],
-        None,
-    )
-    .await?;
+pub async fn delete_api(slot: u64) -> Result<(), String> {
+    let saved = read_saved_api_keys_native();
+    let Some((_, path, _)) = saved.into_iter().find(|(s, _, _)| *s == slot) else {
+        return Err(format!("No existe la API {slot}."));
+    };
+    if path.exists() {
+        std::fs::remove_file(path).map_err(|e| format!("No se pudo eliminar la clave: {e}"))?;
+    }
     Ok(())
 }
 
@@ -355,7 +559,7 @@ fn classify_file(path: &Path) -> Option<DroppedFile> {
     }
     let ext = path.extension()?.to_string_lossy().to_lowercase();
     let kind = match ext.as_str() {
-        "mp3" | "wav" | "m4a" | "ogg" | "flac" | "aac" | "wma" | "webm" => "audio",
+        "mp3" | "mp4" | "m4a" | "aac" | "mka" | "wav" | "ogg" | "opus" | "flac" | "webm" | "wma" => "audio",
         "pdf" | "docx" | "txt" | "md" => {
             if name.to_lowercase().starts_with("apuntes") {
                 "base_notes"

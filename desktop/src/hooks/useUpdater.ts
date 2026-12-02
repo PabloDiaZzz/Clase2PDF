@@ -3,41 +3,25 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { isTauriRuntime } from "@/services/engine.api";
 
-export type UpdateStatus = "idle" | "available" | "downloading" | "ready" | "error";
+export type UpdateStatus = "idle" | "downloading" | "ready" | "error";
 
 export function useUpdater() {
   const [status, setStatus] = useState<UpdateStatus>("idle");
   const [version, setVersion] = useState<string | null>(null);
   const [progress, setProgress] = useState<number>(0);
+  const [error, setError] = useState<string | null>(null);
   const [updateHandle, setUpdateHandle] = useState<Update | null>(null);
-  const [dismissed, setDismissed] = useState<boolean>(false);
 
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let cancelled = false;
-    void check()
-      .then((update) => {
-        if (!cancelled && update) {
-          setUpdateHandle(update);
-          setVersion(update.version);
-          setStatus("available");
-        }
-      })
-      .catch(() => {
-        // Silent when offline or release manifest unavailable.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const installAndRelaunch = useCallback(async () => {
-    if (!updateHandle) return;
+  const installAndRelaunch = useCallback(async (handleOverride?: Update) => {
+    const target = handleOverride ?? updateHandle;
+    if (!target) return;
     setStatus("downloading");
+    setError(null);
+    setProgress(0);
     let downloaded = 0;
     let totalLength = 0;
     try {
-      await updateHandle.downloadAndInstall((event) => {
+      await target.downloadAndInstall((event) => {
         if (event.event === "Started") {
           totalLength = event.data.contentLength ?? 0;
         } else if (event.event === "Progress") {
@@ -51,19 +35,35 @@ export function useUpdater() {
         }
       });
       await relaunch();
-    } catch {
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo completar la actualización.");
       setStatus("error");
     }
   }, [updateHandle]);
 
-  const dismiss = useCallback(() => setDismissed(true), []);
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    void check()
+      .then((update) => {
+        if (cancelled || !update) return;
+        setUpdateHandle(update);
+        setVersion(update.version);
+        void installAndRelaunch(update);
+      })
+      .catch(() => {
+        // Silent when offline or release manifest unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [installAndRelaunch]);
 
   return {
     status,
     version,
     progress,
-    dismissed,
-    installAndRelaunch,
-    dismiss,
+    error,
+    retry: () => void installAndRelaunch(),
   };
 }
