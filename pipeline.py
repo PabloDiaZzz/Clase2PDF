@@ -7,6 +7,7 @@ import atexit
 import base64
 import ctypes
 from ctypes import wintypes
+import difflib
 import hashlib
 import html
 import json
@@ -297,6 +298,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-workers", type=int, default=None, metavar="N", help="Maximo de peticiones API concurrentes (1-6)")
     parser.add_argument("--chunk-minutes", type=int, default=None, metavar="MIN", help="Duracion de cada bloque de audio en minutos (min 5)")
     parser.add_argument("--no-decisions", action="store_true", help="Desactiva gemini-decision-1 y usa triaje JSON clasico")
+    parser.add_argument("--no-quality-judge", action="store_true", help="Desactiva evaluacion de calidad de transcripciones con decision-1")
+    parser.add_argument("--no-disambiguate", action="store_true", help="Desactiva desambiguacion multimodal audio+glosario con decision-1")
+    parser.add_argument("--no-filter-filler", action="store_true", help="Desactiva filtrado de bloques de descanso/relleno con decision-1")
+    parser.add_argument("--no-extract-notices", action="store_true", help="Desactiva extraccion de avisos del profesor (examenes/fechas)")
     parser.add_argument(
         "--triage-threshold",
         type=float,
@@ -2466,6 +2471,256 @@ def _is_suspicious_transcript(raw_text: str, clean_text: str, dropped_words: int
     )
 
 
+def judge_transcript_quality(
+    pool: ClientPool,
+    text: str,
+    chunk_label: str,
+    preferred_key_idx: int | None = None,
+) -> float | None:
+    """Puntua 0..3 la coherencia/calidad de un bloque transcrito con gemini-decision-1."""
+    sample = text.strip()
+    if len(sample) < 80:
+        return None
+    if len(sample) > 12000:
+        sample = sample[:6000] + "\n...\n" + sample[-6000:]
+    try:
+        answers = decisions_with_fallback(
+            pool,
+            [{"type": "text", "text": sample}],
+            {
+                "quality": {
+                    "type": "score",
+                    "instructions": "Evaluate transcription coherence, completeness, and absence of garbled or looping text.",
+                    "criteria": [
+                        "Unusable: empty, heavy repetition loops, or incoherent gibberish.",
+                        "Poor: frequent garbled phrases, broken sentences, or missing segments.",
+                        "Acceptable: readable with minor phonetic errors or occasional unclear terms.",
+                        "High: clean, coherent, well-structured classroom transcription.",
+                    ],
+                }
+            },
+            f"Calidad {chunk_label}",
+            preferred_key_idx=preferred_key_idx,
+        )
+        ans = answers.get("quality")
+        score = getattr(ans, "score", None)
+        return float(score) if score is not None else None
+    except Exception:
+        return None
+
+
+def _extract_audio_snippet_b64(audio_path: Path, center_sec: float, window_sec: float = 10.0) -> str | None:
+    """Extrae un clip MP3 corto en memoria para desambiguacion multimodal."""
+    start = max(0.0, center_sec - (window_sec / 2.0))
+    cmd = [
+        "ffmpeg", "-y",
+        "-ss", f"{start:.2f}",
+        "-t", f"{window_sec:.2f}",
+        "-i", str(audio_path),
+        "-vn", "-c:a", "libmp3lame", "-b:a", "96k",
+        "-f", "mp3", "pipe:1",
+    ]
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            timeout=20,
+            creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0,
+        )
+        if res.returncode == 0 and len(res.stdout) > 500:
+            return base64.b64encode(res.stdout).decode("ascii")
+    except Exception:
+        pass
+    return None
+
+
+def disambiguate_chunk_terms(
+    pool: ClientPool,
+    chunk_path: Path,
+    text: str,
+    vocab: list[str],
+    chunk_label: str,
+    preferred_key_idx: int | None = None,
+) -> tuple[str, int]:
+    """Usa audio + glosario en gemini-decision-1 para corregir siglas o palabras dudosas."""
+    if not text.strip() or not vocab:
+        return text, 0
+
+    clean_vocab = [v.strip() for v in vocab if v and len(v.strip()) >= 3][:60]
+    if not clean_vocab:
+        return text, 0
+    vocab_lower = {v.lower() for v in clean_vocab}
+
+    # Detectar marcadores [inaudible]/[?] o tokens cercanos fonetica/graficamente a terminos del glosario
+    suspects: list[tuple[int, int, str, list[str]]] = []
+    marker_re = re.compile(r"\[(?:inaudible|ininteligible|\?+|unclear)\]", re.IGNORECASE)
+    for m in marker_re.finditer(text):
+        suspects.append((m.start(), m.end(), m.group(0), clean_vocab[:4]))
+
+    if len(suspects) < 6:
+        word_re = re.compile(r"\b[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9_-]{3,}\b")
+        seen_toks: set[str] = set()
+        for m in word_re.finditer(text):
+            tok = m.group(0)
+            low = tok.lower()
+            if low in vocab_lower or low in seen_toks:
+                continue
+            scored: list[tuple[float, str]] = []
+            for term in clean_vocab:
+                ratio = difflib.SequenceMatcher(None, low, term.lower()).ratio()
+                if 0.74 <= ratio < 0.96:
+                    scored.append((ratio, term))
+            if scored:
+                scored.sort(reverse=True)
+                cands = [t for _, t in scored[:4]]
+                seen_toks.add(low)
+                suspects.append((m.start(), m.end(), tok, cands))
+            if len(suspects) >= 6:
+                break
+
+    if not suspects:
+        return text, 0
+
+    dur = get_duration(chunk_path) or float(CHUNK_SECONDS)
+    total_len = max(1, len(text))
+    replacements: list[tuple[int, int, str]] = []
+
+    for idx_s, (start_i, end_i, orig, cands) in enumerate(suspects[:5]):
+        center_sec = (start_i / total_len) * dur
+        clip_b64 = _extract_audio_snippet_b64(chunk_path, center_sec, window_sec=10.0)
+        if not clip_b64:
+            continue
+        ctx_before = text[max(0, start_i - 160) : start_i].strip()
+        ctx_after = text[end_i : min(total_len, end_i + 160)].strip()
+        options: dict[str, str] = {
+            f"opt_{i}": f"The speaker said the technical term '{term}'."
+            for i, term in enumerate(cands)
+        }
+        options["keep_original"] = f"Keep '{orig}' as transcribed; it is already accurate or not in the list."
+        options["other"] = "Unclear audio; none of the candidates fits confidently."
+
+        try:
+            answers = decisions_with_fallback(
+                pool,
+                [
+                    {"type": "audio", "data": clip_b64, "mime_type": "audio/mp3"},
+                    {
+                        "type": "text",
+                        "text": f"Context around '{orig}': ... {ctx_before} [{orig}] {ctx_after} ...",
+                    },
+                ],
+                {
+                    "term_choice": {
+                        "type": "choice",
+                        "instructions": f"Listen to the audio clip and pick which term was actually spoken instead of '{orig}'.",
+                        "options": options,
+                    }
+                },
+                f"Desambiguar {chunk_label} #{idx_s + 1}",
+                preferred_key_idx=preferred_key_idx,
+            )
+            ans = answers.get("term_choice")
+            choice = getattr(ans, "choice", None)
+            conf = float(getattr(ans, "confidence", 0.0) or 0.0)
+            if choice and choice.startswith("opt_") and conf >= 0.72:
+                opt_i = int(choice.split("_", 1)[1])
+                if 0 <= opt_i < len(cands):
+                    replacements.append((start_i, end_i, cands[opt_i]))
+        except Exception:
+            continue
+
+    if not replacements:
+        return text, 0
+
+    out = text
+    for s_i, e_i, rep in sorted(replacements, key=lambda x: x[0], reverse=True):
+        out = out[:s_i] + rep + out[e_i:]
+    return out, len(replacements)
+
+
+def analyze_chunks_with_decisions(
+    pool: ClientPool,
+    transcripts: list[str],
+    filter_filler: bool = True,
+    extract_notices: bool = True,
+) -> tuple[list[int], list[str]]:
+    """Evalua descansos/relleno y avisos del profesor sobre todos los bloques en 1 sola peticion."""
+    all_indices = list(range(len(transcripts)))
+    if not transcripts or (not filter_filler and not extract_notices):
+        return all_indices, []
+
+    blocks: list[dict] = []
+    questions: dict = {}
+    for idx, txt in enumerate(transcripts):
+        snippet = txt.strip()
+        if len(snippet) > 8000:
+            snippet = snippet[:4000] + "\n...\n" + snippet[-4000:]
+        blocks.append({"type": "text", "text": f"--- BLOQUE {idx + 1} ---\n{snippet}"})
+        if filter_filler and len(transcripts) > 1:
+            questions[f"filler_{idx}"] = {
+                "type": "noul",
+                "instructions": f"Is BLOQUE {idx + 1} exclusively non-academic filler (breaks, mic checks, casual chatter) with no lecture content?",
+                "criteria": {
+                    "true_description": "Only logistics, silence, greetings, or break chatter; zero subject content.",
+                    "false_description": "Contains any academic explanation, examples, or course announcements.",
+                },
+            }
+        if extract_notices:
+            questions[f"notice_{idx}"] = {
+                "type": "noul",
+                "instructions": f"Does BLOQUE {idx + 1} contain important course announcements (exam dates, assignment deadlines, grading rules, or what is on the exam)?",
+                "criteria": {
+                    "true_description": "Mentions concrete exam/delivery dates, evaluation rules, or syllabus scope.",
+                    "false_description": "Pure technical lecture content with no administrative/exam announcements.",
+                },
+            }
+
+    if not questions:
+        return all_indices, []
+
+    try:
+        answers = decisions_with_fallback(pool, blocks, questions, "Analisis de bloques")
+    except Exception:
+        return all_indices, []
+
+    kept: list[int] = []
+    for idx in all_indices:
+        is_filler = False
+        if filter_filler and len(transcripts) > 1:
+            ans_f = answers.get(f"filler_{idx}")
+            if getattr(ans_f, "noul", 0.0) >= 0.85:
+                is_filler = True
+        if not is_filler:
+            kept.append(idx)
+    if not kept:
+        kept = all_indices
+
+    notices: list[str] = []
+    if extract_notices:
+        notice_re = re.compile(
+            r"\b(examen|parcial|final|entrega|fecha|plazo|practica|práctica|entra\s+en|cae\s+en|evaluaci[oó]n|nota|convocatoria|tutor[ií]a)\b",
+            re.IGNORECASE,
+        )
+        seen_n: set[str] = set()
+        for idx in kept:
+            ans_n = answers.get(f"notice_{idx}")
+            if getattr(ans_n, "noul", 0.0) < 0.65:
+                continue
+            for sent in re.split(r"(?<=[.!?])\s+|\n+", transcripts[idx]):
+                s_clean = re.sub(r"\s+", " ", sent.strip())
+                if 20 <= len(s_clean) <= 220 and notice_re.search(s_clean):
+                    key_n = s_clean.lower()
+                    if key_n not in seen_n:
+                        seen_n.add(key_n)
+                        notices.append(s_clean)
+                        if len(notices) >= 6:
+                            break
+            if len(notices) >= 6:
+                break
+
+    return kept, notices
+
+
 def transcribe_chunks(
     pool: ClientPool,
     chunks: list[Path],
@@ -2473,6 +2728,9 @@ def transcribe_chunks(
     pipe_dir: Path,
     ui: PipelineUI,
     step_label: str = "Transcribiendo",
+    use_decisions: bool = True,
+    quality_judge: bool = True,
+    disambiguate: bool = True,
 ) -> tuple[list[str], list[str]]:
     _, types = _load_genai()
     tx_dir = pipe_dir / "transcripts"
@@ -2621,8 +2879,15 @@ def transcribe_chunks(
                 preferred_key_idx=pref_idx,
             )
             clean_text, dropped_w = _clean_repetition_loops(raw_text)
-            if not force_anti_loop and _is_suspicious_transcript(raw_text, clean_text, dropped_w):
-                ui.update_row(row_key, "[warn]Bucle detectado, reintentando...[/]", "")
+            suspicious = _is_suspicious_transcript(raw_text, clean_text, dropped_w)
+            low_quality = False
+            if use_decisions and quality_judge and not force_anti_loop and not suspicious:
+                q_score = judge_transcript_quality(pool, clean_text, f"{i}/{len(chunks)}", preferred_key_idx=pref_idx)
+                if q_score is not None and q_score < 1.35:
+                    low_quality = True
+            if not force_anti_loop and (suspicious or low_quality):
+                reason_msg = "Bucle detectado, reintentando..." if suspicious else "Calidad baja (decision-1), reintentando..."
+                ui.update_row(row_key, f"[warn]{reason_msg}[/]", "")
                 retry_raw, retry_model = _transcribe_once(
                     chunk,
                     up_item,
@@ -2637,6 +2902,12 @@ def transcribe_chunks(
                 text = clean_text
             if not text.strip():
                 raise RuntimeError(f"Transcripcion vacia en bloque {i}/{len(chunks)}.")
+            if use_decisions and disambiguate and vocab:
+                text, n_fixed = disambiguate_chunk_terms(
+                    pool, chunk, text, vocab, f"{i}/{len(chunks)}", preferred_key_idx=pref_idx
+                )
+                if n_fixed > 0:
+                    ui.update_row(row_key, "[accent]Siglas ajustadas[/]", f"{n_fixed} correcciones")
             _save_tx(tx_file, text)
             ui.update_row(row_key, "[ok]✓ Listo[/]", f"{len(text.split()):,} palabras")
             ui.set_progress(advance=1)
@@ -3770,11 +4041,30 @@ def main():
                 trim_silence=not args.no_trim_silence,
             )
             transcripts, tx_models = transcribe_chunks(
-                pool, chunks, vocab, pipe_dir, ui, step_label=f"Paso {2 + step_off}/{total_steps}"
+                pool,
+                chunks,
+                vocab,
+                pipe_dir,
+                ui,
+                step_label=f"Paso {2 + step_off}/{total_steps}",
+                use_decisions=not args.no_decisions,
+                quality_judge=not args.no_quality_judge,
+                disambiguate=not args.no_disambiguate,
             )
             for m in tx_models:
                 if m not in models_used:
                     models_used.append(m)
+
+            teacher_notices: list[str] = []
+            if not args.no_decisions and (not args.no_filter_filler or not args.no_extract_notices):
+                kept_idx, teacher_notices = analyze_chunks_with_decisions(
+                    pool,
+                    transcripts,
+                    filter_filler=not args.no_filter_filler,
+                    extract_notices=not args.no_extract_notices,
+                )
+                if len(kept_idx) < len(transcripts):
+                    transcripts = [transcripts[k] for k in kept_idx]
 
             total_tx_words = sum(len(t.split()) for t in transcripts)
             need_tx_topic_split = total_tx_words > LARGE_TRANSCRIPT_WORDS
@@ -4014,6 +4304,15 @@ def main():
                     ui.update_row("review", "[ok]✓ Listo[/]", "cache")
 
             synthesized = [item for item in synthesized_slots if item is not None]
+            if teacher_notices and output_mode == "apuntes" and synthesized:
+                first_job, first_md = synthesized[0]
+                notice_block = "## Avisos del profesor\n\n" + "\n".join(f"- {n}" for n in teacher_notices)
+                lines_md = first_md.splitlines()
+                if lines_md and lines_md[0].startswith("# "):
+                    updated_md = "\n".join([lines_md[0], "", notice_block, "", *lines_md[1:]])
+                else:
+                    updated_md = f"{notice_block}\n\n{first_md}"
+                synthesized[0] = (first_job, updated_md)
 
             active_formats = list(dict.fromkeys(args.formats or ["pdf"]))
             ui.set_progress(description=f"Paso {3 + step_off}/{total_steps} · Exportando...", advance=1)

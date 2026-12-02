@@ -65,6 +65,14 @@ pub struct PipelineRunConfig {
     pub formats: Vec<String>,
     #[serde(default = "default_true")]
     pub trim_silence: bool,
+    #[serde(default = "default_true")]
+    pub quality_judge: bool,
+    #[serde(default = "default_true")]
+    pub disambiguate_terms: bool,
+    #[serde(default = "default_true")]
+    pub filter_filler: bool,
+    #[serde(default = "default_true")]
+    pub extract_notices: bool,
 }
 
 fn default_true() -> bool {
@@ -686,6 +694,18 @@ pub async fn run_pipeline(
     }
     if !config.trim_silence {
         args.push("--no-trim-silence".into());
+    }
+    if !config.quality_judge {
+        args.push("--no-quality-judge".into());
+    }
+    if !config.disambiguate_terms {
+        args.push("--no-disambiguate".into());
+    }
+    if !config.filter_filler {
+        args.push("--no-filter-filler".into());
+    }
+    if !config.extract_notices {
+        args.push("--no-extract-notices".into());
     }
 
     let mut cmd = build_engine_command(&app, &args)?;

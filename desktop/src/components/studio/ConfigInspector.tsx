@@ -11,6 +11,10 @@ export interface StudioOptions {
   keepMd: boolean;
   formats: ExportFormat[];
   trimSilence: boolean;
+  qualityJudge: boolean;
+  disambiguateTerms: boolean;
+  filterFiller: boolean;
+  extractNotices: boolean;
   model: string;
   maxWorkers: number;
   chunkMinutes: number;
@@ -307,28 +311,79 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
             </div>
 
             {!options.noDecisions ? (
-              <div>
-                <div className="mb-1 flex items-center justify-between text-xs text-ink-muted dark:text-ink-muted-dark">
-                  <span className="flex items-center gap-1.5">
-                    <label htmlFor="threshold-range">Umbral de relevancia</label>
-                    <InfoTip
-                      label="Umbral de relevancia"
-                      what="Probabilidad mínima (0.10–0.90) para incluir un documento o bloque en el procesamiento."
-                      when="Bájalo (0.30) si descarta material útil; súbelo (0.65) si quieres filtrar más estricto."
-                    />
-                  </span>
-                  <span className="font-mono tabular-nums">{options.triageThreshold.toFixed(2)}</span>
+              <div className="space-y-2.5 border-l-2 border-primary/30 pl-2.5 dark:border-primary-dark/30">
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-xs text-ink-muted dark:text-ink-muted-dark">
+                    <span className="flex items-center gap-1.5">
+                      <label htmlFor="threshold-range">Umbral de relevancia</label>
+                      <InfoTip
+                        label="Umbral de relevancia"
+                        what="Probabilidad mínima (0.10–0.90) para incluir un documento o bloque en el procesamiento."
+                        when="Bájalo (0.30) si descarta material útil; súbelo (0.65) si quieres filtrar más estricto."
+                      />
+                    </span>
+                    <span className="font-mono tabular-nums">{options.triageThreshold.toFixed(2)}</span>
+                  </div>
+                  <input
+                    id="threshold-range"
+                    type="range"
+                    min={0.1}
+                    max={0.9}
+                    step={0.05}
+                    value={options.triageThreshold}
+                    onChange={(e) => onChange({ triageThreshold: Number(e.target.value) })}
+                    className="w-full accent-primary"
+                  />
                 </div>
-                <input
-                  id="threshold-range"
-                  type="range"
-                  min={0.1}
-                  max={0.9}
-                  step={0.05}
-                  value={options.triageThreshold}
-                  onChange={(e) => onChange({ triageThreshold: Number(e.target.value) })}
-                  className="w-full accent-primary"
-                />
+
+                {(
+                  [
+                    {
+                      key: "disambiguateTerms",
+                      id: "disambiguate-checkbox",
+                      label: "Desambiguar siglas con audio",
+                      what: "Recorta 10s de audio donde haya [inaudible] o palabras dudosas y consulta a decision-1 frente al glosario.",
+                      when: "Muy útil si el profesor usa muchas siglas o términos técnicos que el modelo suele confundir.",
+                    },
+                    {
+                      key: "qualityJudge",
+                      id: "quality-judge-checkbox",
+                      label: "Juez de calidad de transcripción",
+                      what: "Puntúa la coherencia de cada bloque transcrito (0–3) sin gastar tokens de salida y reintenta si sale mal.",
+                      when: "Déjalo activo para evitar bloques incompletos o con frases rotas.",
+                    },
+                    {
+                      key: "filterFiller",
+                      id: "filter-filler-checkbox",
+                      label: "Filtrar descansos y relleno",
+                      what: "Detecta bloques completos que solo son pausas, pruebas de micro o charla sin contenido de clase.",
+                      when: "Actívalo en grabaciones largas con descansos para no ensuciar los apuntes.",
+                    },
+                    {
+                      key: "extractNotices",
+                      id: "extract-notices-checkbox",
+                      label: "Extraer avisos del profesor",
+                      what: "Detecta fechas de examen, entregas o avisos importantes y los agrupa arriba del documento en Apuntes.",
+                      when: "Ideal para tener en la primera página qué entra en el examen y fechas clave.",
+                    },
+                  ] as const
+                ).map((item) => (
+                  <div key={item.key} className="flex items-center justify-between gap-2 text-xs text-ink dark:text-ink-dark">
+                    <span className="flex items-center gap-1.5">
+                      <label htmlFor={item.id} className="cursor-pointer">
+                        {item.label}
+                      </label>
+                      <InfoTip label={item.label} what={item.what} when={item.when} />
+                    </span>
+                    <input
+                      id={item.id}
+                      type="checkbox"
+                      checked={options[item.key]}
+                      onChange={(e) => onChange({ [item.key]: e.target.checked })}
+                      className="h-4 w-4 cursor-pointer accent-primary"
+                    />
+                  </div>
+                ))}
               </div>
             ) : null}
 

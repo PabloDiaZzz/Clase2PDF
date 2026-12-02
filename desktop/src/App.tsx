@@ -24,6 +24,10 @@ const DEFAULT_OPTIONS: StudioOptions = {
   keepMd: false,
   formats: ["pdf"],
   trimSilence: true,
+  qualityJudge: true,
+  disambiguateTerms: true,
+  filterFiller: true,
+  extractNotices: true,
   model: "",
   maxWorkers: 3,
   chunkMinutes: 20,
@@ -73,6 +77,10 @@ export function App() {
       forceRetranscribe: options.forceRetranscribe,
       formats: options.formats,
       trimSilence: options.trimSilence,
+      qualityJudge: options.qualityJudge,
+      disambiguateTerms: options.disambiguateTerms,
+      filterFiller: options.filterFiller,
+      extractNotices: options.extractNotices,
     });
   }, [options, pipeline, workspace.audios, workspace.baseNotes, workspace.docs, workspace.folder]);
 

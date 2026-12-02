@@ -54,6 +54,10 @@ export interface PipelineRunConfig {
   forceRetranscribe: boolean;
   formats: ExportFormat[];
   trimSilence: boolean;
+  qualityJudge: boolean;
+  disambiguateTerms: boolean;
+  filterFiller: boolean;
+  extractNotices: boolean;
 }
 
 export const PipelineRowEventSchema = z.object({
