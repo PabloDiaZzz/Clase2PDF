@@ -1,4 +1,4 @@
-import { Activity, BookOpen, FileWarning, FolderOpen, KeyRound, Moon, Sun } from "lucide-react";
+import { Activity, BookOpen, FileWarning, FolderOpen, History, KeyRound, Moon, Sun } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { AppView } from "@/types/pipeline.types";
 
@@ -7,6 +7,7 @@ interface NavRailProps {
   onSelectView: (view: AppView) => void;
   isRunning: boolean;
   keyCount: number;
+  historyCount: number;
   hasErrorLog: boolean;
   theme: "light" | "dark";
   onToggleTheme: () => void;
@@ -17,6 +18,7 @@ export function NavRail({
   onSelectView,
   isRunning,
   keyCount,
+  historyCount,
   hasErrorLog,
   theme,
   onToggleTheme,
@@ -31,6 +33,7 @@ export function NavRail({
   }> = [
     { id: "studio", label: "Estudio", icon: FolderOpen },
     { id: "progress", label: "Progreso", icon: Activity, pulse: isRunning },
+    { id: "history", label: "Historial", icon: History, badge: historyCount > 0 ? String(historyCount) : undefined },
     { id: "keys", label: "Claves API", icon: KeyRound, badge: String(keyCount) },
     { id: "logs", label: "Registro", icon: FileWarning, alert: hasErrorLog },
   ];

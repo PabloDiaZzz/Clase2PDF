@@ -1,4 +1,6 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { MarkdownEditorModal } from "@/components/editor/MarkdownEditorModal";
+import { HistoryView } from "@/components/history/HistoryView";
 import { ApiKeysView } from "@/components/keys/ApiKeysView";
 import { NavRail } from "@/components/layout/NavRail";
 import { UpdateBanner } from "@/components/layout/UpdateBanner";
@@ -9,14 +11,18 @@ import { ConfigInspector, type StudioOptions } from "@/components/studio/ConfigI
 import { DropZone, type StudioLayoutMode } from "@/components/studio/DropZone";
 import { FileGroupCanvas } from "@/components/studio/FileGroupCanvas";
 import { FileTableView } from "@/components/studio/FileTableView";
+import { QueuePanel } from "@/components/studio/QueuePanel";
 import { useApiKeys } from "@/hooks/useApiKeys";
 import { useAudioEstimate } from "@/hooks/useAudioEstimate";
 import { useErrorLog } from "@/hooks/useErrorLog";
+import { useHistory } from "@/hooks/useHistory";
+import { useJobQueue } from "@/hooks/useJobQueue";
 import { usePipelineRun } from "@/hooks/usePipelineRun";
 import { useTheme } from "@/hooks/useTheme";
 import { useUpdater } from "@/hooks/useUpdater";
 import { useWorkspaceFiles } from "@/hooks/useWorkspaceFiles";
-import type { AppView } from "@/types/pipeline.types";
+import { basename } from "@/lib/format";
+import type { AppView, PipelineRunConfig } from "@/types/pipeline.types";
 
 const DEFAULT_OPTIONS: StudioOptions = {
   mode: "apuntes",
@@ -43,24 +49,32 @@ export function App() {
   const workspace = useWorkspaceFiles();
   const pipeline = usePipelineRun();
   const updater = useUpdater();
+  const history = useHistory();
+  const queue = useJobQueue();
 
   const [activeView, setActiveView] = useState<AppView>("studio");
   const [studioLayout, setStudioLayout] = useState<StudioLayoutMode>("nodes");
   const [options, setOptions] = useState<StudioOptions>(DEFAULT_OPTIONS);
+  const [editorState, setEditorState] = useState<{
+    open: boolean;
+    mdPaths: string[];
+    outputDir: string;
+  }>({ open: false, mdPaths: [], outputDir: "" });
+
   const errorLog = useErrorLog(activeView === "logs");
   const audioEstimate = useAudioEstimate(
     workspace.audios.map((a) => a.path),
     options.chunkMinutes,
     apiKeys.keys.length,
   );
+  const lastSavedResultRef = useRef<string | null>(null);
 
   const updateOptions = useCallback((patch: Partial<StudioOptions>) => {
     setOptions((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  const handleStartPipeline = useCallback(() => {
-    setActiveView("progress");
-    void pipeline.start({
+  const buildRunConfig = useCallback((): PipelineRunConfig => {
+    return {
       folder: workspace.folder,
       mode: options.mode,
       outputDir: options.outputDir,
@@ -81,8 +95,75 @@ export function App() {
       disambiguateTerms: options.disambiguateTerms,
       filterFiller: options.filterFiller,
       extractNotices: options.extractNotices,
-    });
-  }, [options, pipeline, workspace.audios, workspace.baseNotes, workspace.docs, workspace.folder]);
+    };
+  }, [options, workspace.audios, workspace.baseNotes, workspace.docs, workspace.folder]);
+
+  const handleStartPipeline = useCallback(() => {
+    setActiveView("progress");
+    void pipeline.start(buildRunConfig());
+  }, [buildRunConfig, pipeline]);
+
+  const handleEnqueue = useCallback(() => {
+    const label = workspace.folder
+      ? basename(workspace.folder)
+      : workspace.audios[0]
+        ? basename(workspace.audios[0].path)
+        : "Clase";
+    queue.enqueue(label, buildRunConfig());
+    workspace.clearAll();
+  }, [buildRunConfig, queue, workspace]);
+
+  const handleRunQueue = useCallback(() => {
+    const next = queue.nextPending;
+    if (!next || pipeline.status === "running") return;
+    queue.setQueueRunning(true);
+    queue.markRunning(next.id);
+    setActiveView("progress");
+    void pipeline.start(next.config);
+  }, [pipeline, queue]);
+
+  // Save completed runs to history and advance queued jobs automatically.
+  useEffect(() => {
+    if (pipeline.status === "done" && pipeline.result) {
+      const res = pipeline.result;
+      const outputs = res.outputs && res.outputs.length > 0 ? res.outputs : res.pdfs;
+      const key = `${res.pdf}|${outputs.join(",")}|${res.elapsed_sec}`;
+      if (lastSavedResultRef.current !== key) {
+        lastSavedResultRef.current = key;
+        const firstOut = outputs[0] ?? res.pdf;
+        void history.addEntry({
+          id: `${Date.now()}`,
+          createdAtMs: Date.now(),
+          title: basename(firstOut).replace(/\.[^.]+$/, ""),
+          mode: res.mode,
+          outputDir: res.output_dir,
+          outputs,
+          markdowns: res.markdowns ?? [],
+          audioCount: res.audios,
+          audioDurationSec: res.audio_duration_sec,
+          elapsedSec: res.elapsed_sec,
+        });
+      }
+    }
+
+    if (!queue.queueRunning || !queue.activeJobId) return;
+    if (pipeline.status === "done") {
+      queue.markDone(queue.activeJobId);
+    } else if (pipeline.status === "error") {
+      queue.markError(queue.activeJobId, pipeline.error?.message || "Error");
+    }
+  }, [history, pipeline.error, pipeline.result, pipeline.status, queue]);
+
+  useEffect(() => {
+    if (!queue.queueRunning || queue.activeJobId || pipeline.status === "running") return;
+    const next = queue.nextPending;
+    if (!next) {
+      queue.setQueueRunning(false);
+      return;
+    }
+    queue.markRunning(next.id);
+    void pipeline.start(next.config);
+  }, [pipeline, queue]);
 
   const handleBackToStudio = useCallback(() => {
     if (pipeline.status !== "running") {
@@ -107,6 +188,7 @@ export function App() {
           onSelectView={setActiveView}
           isRunning={pipeline.status === "running"}
           keyCount={apiKeys.keys.length}
+          historyCount={history.entries.length}
           hasErrorLog={errorLog.hasContent}
           theme={theme}
           onToggleTheme={toggleTheme}
@@ -117,7 +199,7 @@ export function App() {
             <>
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
                 <div className="flex-1 overflow-y-auto p-5">
-                  <div className="mx-auto flex max-w-3xl flex-col gap-5">
+                  <div className="mx-auto flex max-w-3xl flex-col gap-4">
                     <DropZone
                       hasFiles={workspace.files.length > 0}
                       folder={workspace.folder}
@@ -127,6 +209,15 @@ export function App() {
                       onChooseFolder={() => void workspace.chooseFolder()}
                       onChooseFiles={() => void workspace.chooseFiles()}
                       onClearAll={workspace.clearAll}
+                    />
+
+                    <QueuePanel
+                      jobs={queue.jobs}
+                      queueRunning={queue.queueRunning}
+                      isBusy={pipeline.status === "running"}
+                      onRunQueue={handleRunQueue}
+                      onRemoveJob={queue.removeJob}
+                      onClearFinished={queue.clearFinished}
                     />
 
                     {workspace.scanError ? (
@@ -168,6 +259,7 @@ export function App() {
                 estimate={audioEstimate.estimate}
                 estimating={audioEstimate.estimating}
                 onStart={handleStartPipeline}
+                onEnqueue={handleEnqueue}
                 onGoToKeys={() => setActiveView("keys")}
               />
             </>
@@ -185,6 +277,32 @@ export function App() {
                 onCancel={() => void pipeline.cancel()}
                 onBackToStudio={handleBackToStudio}
                 onOpenLogs={() => setActiveView("logs")}
+                onEditMarkdown={
+                  pipeline.result?.markdowns?.length
+                    ? () =>
+                        setEditorState({
+                          open: true,
+                          mdPaths: pipeline.result!.markdowns!,
+                          outputDir: pipeline.result!.output_dir,
+                        })
+                    : undefined
+                }
+              />
+            </div>
+          ) : activeView === "history" ? (
+            <div className="flex-1 overflow-y-auto">
+              <HistoryView
+                entries={history.entries}
+                loading={history.loading}
+                onEditMarkdown={(entry) =>
+                  setEditorState({
+                    open: true,
+                    mdPaths: entry.markdowns,
+                    outputDir: entry.outputDir,
+                  })
+                }
+                onDelete={history.removeEntry}
+                onClearAll={history.clearAll}
               />
             </div>
           ) : activeView === "keys" ? (
@@ -213,6 +331,13 @@ export function App() {
           )}
         </main>
       </div>
+
+      <MarkdownEditorModal
+        open={editorState.open}
+        mdPaths={editorState.mdPaths}
+        outputDir={editorState.outputDir}
+        onClose={() => setEditorState((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 }

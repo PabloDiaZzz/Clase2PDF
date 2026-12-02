@@ -10,7 +10,9 @@ import {
   type AudioEstimate,
   type DroppedFile,
   type ErrorLogPayload,
+  type ExportFormat,
   type FileKind,
+  type HistoryEntry,
   type PipelineErrorPayload,
   type PipelineNdjsonEvent,
   type PipelineResultData,
@@ -321,4 +323,81 @@ export async function probeAudioEstimate(
     chunkMinutes,
     keyCount,
   });
+}
+
+const MOCK_HISTORY_KEY = "clase2pdf-mock-history";
+
+export async function loadHistory(): Promise<HistoryEntry[]> {
+  if (!isTauriRuntime()) {
+    try {
+      const raw = localStorage.getItem(MOCK_HISTORY_KEY);
+      return raw ? (JSON.parse(raw) as HistoryEntry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return invoke<HistoryEntry[]>("load_history");
+}
+
+export async function addHistoryEntry(entry: HistoryEntry): Promise<HistoryEntry[]> {
+  if (!isTauriRuntime()) {
+    const prev = await loadHistory();
+    const next = [entry, ...prev.filter((i) => i.id !== entry.id)].slice(0, 50);
+    try {
+      localStorage.setItem(MOCK_HISTORY_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    return next;
+  }
+  return invoke<HistoryEntry[]>("add_history_entry", { entry });
+}
+
+export async function deleteHistoryEntry(id: string): Promise<HistoryEntry[]> {
+  if (!isTauriRuntime()) {
+    const prev = await loadHistory();
+    const next = prev.filter((i) => i.id !== id);
+    try {
+      localStorage.setItem(MOCK_HISTORY_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    return next;
+  }
+  return invoke<HistoryEntry[]>("delete_history_entry", { id });
+}
+
+export async function clearHistory(): Promise<void> {
+  if (!isTauriRuntime()) {
+    try {
+      localStorage.removeItem(MOCK_HISTORY_KEY);
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  await invoke("clear_history");
+}
+
+export async function readTextFile(path: string): Promise<string> {
+  if (!isTauriRuntime()) {
+    return "# Vista previa de apuntes\n\nEdita aquí el Markdown y pulsa **Guardar y re-exportar** en la app de escritorio.";
+  }
+  return invoke<string>("read_text_file", { path });
+}
+
+export async function writeTextFile(path: string, content: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("write_text_file", { path, content });
+}
+
+export async function renderMarkdown(
+  mdPath: string,
+  outputDir: string,
+  formats: ExportFormat[],
+): Promise<string[]> {
+  if (!isTauriRuntime()) {
+    throw new Error("La re-exportación requiere abrir la app de escritorio Clase2PDF.");
+  }
+  return invoke<string[]>("render_markdown", { mdPath, outputDir, formats });
 }

@@ -17,6 +17,7 @@ interface RunProgressViewProps {
   onCancel: () => void;
   onBackToStudio: () => void;
   onOpenLogs: () => void;
+  onEditMarkdown?: () => void;
 }
 
 export function RunProgressView({
@@ -31,6 +32,7 @@ export function RunProgressView({
   onCancel,
   onBackToStudio,
   onOpenLogs,
+  onEditMarkdown,
 }: RunProgressViewProps) {
   const pct = status === "done" ? 100 : Math.min(100, Math.round((completed / Math.max(1, total)) * 100));
 
@@ -120,7 +122,7 @@ export function RunProgressView({
         </div>
       ) : null}
 
-      {result ? <ResultSummary result={result} onNewClass={onBackToStudio} /> : null}
+      {result ? <ResultSummary result={result} onNewClass={onBackToStudio} onEditMarkdown={onEditMarkdown} /> : null}
 
       <StageTable rows={rows} />
     </div>

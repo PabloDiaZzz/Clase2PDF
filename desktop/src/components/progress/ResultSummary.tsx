@@ -1,4 +1,4 @@
-import { CheckCircle2, ExternalLink, FolderOpen, RotateCcw } from "lucide-react";
+import { CheckCircle2, ExternalLink, FileEdit, FolderOpen, RotateCcw } from "lucide-react";
 import { basename, formatBytes, formatDuration } from "@/lib/format";
 import { openLocalFile, revealLocalItem } from "@/services/engine.api";
 import type { PipelineResultData } from "@/types/pipeline.types";
@@ -6,9 +6,10 @@ import type { PipelineResultData } from "@/types/pipeline.types";
 interface ResultSummaryProps {
   result: PipelineResultData;
   onNewClass: () => void;
+  onEditMarkdown?: () => void;
 }
 
-export function ResultSummary({ result, onNewClass }: ResultSummaryProps) {
+export function ResultSummary({ result, onNewClass, onEditMarkdown }: ResultSummaryProps) {
   const outputs = result.outputs && result.outputs.length > 0 ? result.outputs : result.pdfs;
 
   return (
@@ -28,14 +29,26 @@ export function ResultSummary({ result, onNewClass }: ResultSummaryProps) {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onNewClass}
-          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-border/40 dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark"
-        >
-          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-          Nueva clase
-        </button>
+        <div className="flex items-center gap-2">
+          {result.markdowns && result.markdowns.length > 0 && onEditMarkdown ? (
+            <button
+              type="button"
+              onClick={onEditMarkdown}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:border-primary dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark"
+            >
+              <FileEdit className="h-3.5 w-3.5" aria-hidden="true" />
+              Editar Markdown
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onNewClass}
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-border/40 dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            Nueva clase
+          </button>
+        </div>
       </div>
 
       <ul className="mt-4 divide-y divide-border rounded-md border border-border dark:divide-border-dark dark:border-border-dark">

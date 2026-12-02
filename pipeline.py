@@ -276,6 +276,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Formatos de salida a generar (defecto: pdf)",
     )
+    parser.add_argument("--render-md", default=None, metavar="FILE", help="Exporta un Markdown existente a --formats sin llamar a la API")
     parser.add_argument("--no-trim-silence", action="store_true", help="Desactiva el recorte de silencios puros (>7s -> 3s) en ffmpeg")
     parser.add_argument("--apis", action="store_true", help="Abre el menu interactivo para gestionar claves de API")
     parser.add_argument("--add-api", action="store_true", help="Anade y verifica una nueva clave de API (API 1, API 2, ...)")
@@ -3782,6 +3783,48 @@ def main():
         run_debug_demo(root_dir)
         sys.exit(EXIT_OK)
 
+    if args.render_md:
+        md_src = Path(args.render_md).expanduser().resolve()
+        if not md_src.is_file():
+            emit_error(
+                _CLIError("MD_NOT_FOUND", f"No existe el archivo {md_src}", "Comprueba la ruta del Markdown.", EXIT_NOT_FOUND),
+                args.json_out,
+                console,
+            )
+            sys.exit(EXIT_NOT_FOUND)
+        md_content = md_src.read_text(encoding="utf-8")
+        out_dir = Path(args.output_dir).expanduser().resolve() if args.output_dir else md_src.parent
+        out_dir.mkdir(parents=True, exist_ok=True)
+        temp_pipe = get_runtime_dir() / "render_tmp"
+        temp_pipe.mkdir(parents=True, exist_ok=True)
+        active_fmts = list(dict.fromkeys(args.formats or ["pdf"]))
+        stem = re.sub(r"_\d{8,}$", "", md_src.stem) or md_src.stem
+        rendered: list[Path] = []
+        if "pdf" in active_fmts:
+            p_out = unique_output_path(out_dir / f"{stem}.pdf")
+            export_pdf(md_content, temp_pipe, p_out)
+            rendered.append(p_out)
+        if "docx" in active_fmts:
+            d_out = unique_output_path(out_dir / f"{stem}.docx")
+            export_docx(md_content, d_out)
+            rendered.append(d_out)
+        if "obsidian" in active_fmts:
+            o_name = f"{stem}.obsidian.md" if "notion" in active_fmts else f"{stem}.md"
+            o_out = unique_output_path(out_dir / o_name)
+            export_obsidian_md(md_content, o_out, stem, [], args.mode or "apuntes")
+            rendered.append(o_out)
+        if "notion" in active_fmts:
+            n_name = f"{stem}.notion.md" if "obsidian" in active_fmts else f"{stem}.md"
+            n_out = unique_output_path(out_dir / n_name)
+            export_notion_md(md_content, n_out)
+            rendered.append(n_out)
+        if args.json_out:
+            emit_json("ok", data={"outputs": [str(p) for p in rendered], "output_dir": str(out_dir)}, warnings=[])
+        else:
+            for p in rendered:
+                console.print(f"[ok]✓[/] {p}")
+        sys.exit(EXIT_OK)
+
     runtime_dir = get_runtime_dir()
     pipe_dir = root_dir / ".clase_pipeline"
     dpapi_file = runtime_dir / "api_key.dpapi"
@@ -4319,6 +4362,9 @@ def main():
             output_dir.mkdir(parents=True, exist_ok=True)
             generated_pdfs: list[Path] = []
             generated_outputs: list[Path] = []
+            saved_markdowns: list[Path] = []
+            recent_md_dir = runtime_dir / "recent_md"
+            recent_md_dir.mkdir(parents=True, exist_ok=True)
             topic_titles: list[str] = []
             topic_basenames: list[str] = []
             for job, md_text in synthesized:
@@ -4332,6 +4378,12 @@ def main():
             for j_idx, (job, md_text) in enumerate(synthesized, 1):
                 base_name = topic_basenames[j_idx - 1]
                 stem = f"{out_prefix}{base_name}"
+                try:
+                    snap = recent_md_dir / f"{stem}_{int(time.time())}_{j_idx}.md"
+                    snap.write_text(md_text, encoding="utf-8")
+                    saved_markdowns.append(snap)
+                except OSError:
+                    pass
                 ui.update_row("pdf", "[accent]Exportando...[/]", f"{j_idx}/{len(synthesized)}" if len(synthesized) > 1 else "")
 
                 if "pdf" in active_formats:
@@ -4377,6 +4429,7 @@ def main():
                     "pdf": str(primary_file),
                     "pdfs": [str(p) for p in (generated_pdfs or generated_outputs)],
                     "outputs": [str(p) for p in generated_outputs],
+                    "markdowns": [str(p) for p in saved_markdowns],
                     "output_dir": str(output_dir),
                     "mode": output_mode,
                     "size_bytes": sum(p.stat().st_size for p in generated_outputs),

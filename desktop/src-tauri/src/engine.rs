@@ -1008,3 +1008,128 @@ pub async fn probe_audio_estimate(
         estimated_minutes,
     })
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub id: String,
+    pub created_at_ms: u64,
+    pub title: String,
+    pub mode: String,
+    pub output_dir: String,
+    pub outputs: Vec<String>,
+    pub markdowns: Vec<String>,
+    pub audio_count: u32,
+    pub audio_duration_sec: f64,
+    pub elapsed_sec: f64,
+}
+
+fn history_file_path() -> Result<PathBuf, String> {
+    let dir = runtime_appdata_dir().ok_or("No se encontró LOCALAPPDATA.")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("No se pudo crear carpeta de datos: {e}"))?;
+    Ok(dir.join("history.json"))
+}
+
+fn read_history_list() -> Vec<HistoryEntry> {
+    let Ok(path) = history_file_path() else {
+        return Vec::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<HistoryEntry>>(&raw).unwrap_or_default()
+}
+
+fn write_history_list(items: &[HistoryEntry]) -> Result<(), String> {
+    let path = history_file_path()?;
+    let json = serde_json::to_string_pretty(items).map_err(|e| format!("Error serializando historial: {e}"))?;
+    std::fs::write(path, json).map_err(|e| format!("No se pudo guardar history.json: {e}"))
+}
+
+#[tauri::command]
+pub async fn load_history() -> Result<Vec<HistoryEntry>, String> {
+    Ok(read_history_list())
+}
+
+#[tauri::command]
+pub async fn add_history_entry(entry: HistoryEntry) -> Result<Vec<HistoryEntry>, String> {
+    let mut items = read_history_list();
+    items.retain(|item| item.id != entry.id);
+    items.insert(0, entry);
+    if items.len() > 50 {
+        items.truncate(50);
+    }
+    write_history_list(&items)?;
+    Ok(items)
+}
+
+#[tauri::command]
+pub async fn delete_history_entry(id: String) -> Result<Vec<HistoryEntry>, String> {
+    let mut items = read_history_list();
+    items.retain(|item| item.id != id);
+    write_history_list(&items)?;
+    Ok(items)
+}
+
+#[tauri::command]
+pub async fn clear_history() -> Result<(), String> {
+    let path = history_file_path()?;
+    if path.is_file() {
+        std::fs::remove_file(path).map_err(|e| format!("No se pudo borrar history.json: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn read_text_file(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|e| format!("No se pudo leer {path}: {e}"))
+}
+
+#[tauri::command]
+pub async fn write_text_file(path: String, content: String) -> Result<(), String> {
+    std::fs::write(&path, content).map_err(|e| format!("No se pudo guardar {path}: {e}"))
+}
+
+#[tauri::command]
+pub async fn render_markdown(
+    app: AppHandle,
+    md_path: String,
+    output_dir: String,
+    formats: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mut args = vec![
+        "--render-md".into(),
+        md_path,
+        "--output-dir".into(),
+        output_dir,
+        "--json".into(),
+    ];
+    if !formats.is_empty() {
+        args.push("--formats".into());
+        args.extend(formats);
+    }
+    let mut cmd = build_engine_command(&app, &args)?;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
+    let out = cmd.output().await.map_err(|e| format!("Error lanzando render_markdown: {e}"))?;
+    let stdout_text = String::from_utf8_lossy(&out.stdout).to_string();
+    if !out.status.success() {
+        let stderr_text = String::from_utf8_lossy(&out.stderr).to_string();
+        return Err(if stderr_text.trim().is_empty() {
+            "Error exportando el Markdown.".to_string()
+        } else {
+            stderr_text.trim().to_string()
+        });
+    }
+    let val = serde_json::from_str::<Value>(stdout_text.trim())
+        .map_err(|e| format!("Respuesta JSON inválida: {e}"))?;
+    let outputs = val
+        .get("data")
+        .and_then(|d| d.get("outputs"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| v.as_str().map(ToString::to_string))
+        .collect();
+    Ok(outputs)
+}

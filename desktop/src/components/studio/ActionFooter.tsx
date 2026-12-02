@@ -1,4 +1,4 @@
-import { Play } from "lucide-react";
+import { ListPlus, Play } from "lucide-react";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { formatDuration } from "@/lib/format";
 import type { AudioEstimate } from "@/types/pipeline.types";
@@ -11,6 +11,7 @@ interface ActionFooterProps {
   estimate: AudioEstimate | null;
   estimating: boolean;
   onStart: () => void;
+  onEnqueue: () => void;
   onGoToKeys: () => void;
 }
 
@@ -22,6 +23,7 @@ export function ActionFooter({
   estimate,
   estimating,
   onStart,
+  onEnqueue,
   onGoToKeys,
 }: ActionFooterProps) {
   const missingKeys = keyCount === 0;
@@ -69,15 +71,27 @@ export function ActionFooter({
         ) : null}
       </div>
 
-      <button
-        type="button"
-        onClick={onStart}
-        disabled={disabled}
-        className="inline-flex items-center gap-2 rounded-md bg-primary px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-45 dark:bg-primary-dark"
-      >
-        <Play className="h-4 w-4" aria-hidden="true" />
-        Procesar clase
-      </button>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onEnqueue}
+          disabled={missingKeys || missingAudios}
+          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3.5 py-2 text-xs font-medium text-ink transition-colors hover:border-primary disabled:cursor-not-allowed disabled:opacity-45 dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark"
+          title="Añade esta carpeta a la cola para procesar varias clases seguidas"
+        >
+          <ListPlus className="h-4 w-4" aria-hidden="true" />
+          Añadir a la cola
+        </button>
+        <button
+          type="button"
+          onClick={onStart}
+          disabled={disabled}
+          className="inline-flex items-center gap-2 rounded-md bg-primary px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-45 dark:bg-primary-dark"
+        >
+          <Play className="h-4 w-4" aria-hidden="true" />
+          Procesar clase
+        </button>
+      </div>
     </footer>
   );
 }

@@ -1,8 +1,10 @@
 mod engine;
 
 use engine::{
-    add_api_key, cancel_pipeline, clear_error_log, delete_api, list_apis, probe_audio_estimate,
-    read_error_log, run_pipeline, scan_paths, test_apis, ActiveProcess,
+    add_api_key, add_history_entry, cancel_pipeline, clear_error_log, clear_history, delete_api,
+    delete_history_entry, list_apis, load_history, probe_audio_estimate, read_error_log,
+    read_text_file, render_markdown, run_pipeline, scan_paths, test_apis, write_text_file,
+    ActiveProcess,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -28,6 +30,13 @@ pub fn run() {
             read_error_log,
             clear_error_log,
             probe_audio_estimate,
+            load_history,
+            add_history_entry,
+            delete_history_entry,
+            clear_history,
+            read_text_file,
+            write_text_file,
+            render_markdown,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Clase2PDF desktop");

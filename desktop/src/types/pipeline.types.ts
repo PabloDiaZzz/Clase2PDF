@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export type OutputMode = "apuntes" | "transcripcion";
 export type FileKind = "audio" | "doc" | "base_notes";
-export type AppView = "studio" | "progress" | "keys" | "logs";
+export type AppView = "studio" | "progress" | "history" | "keys" | "logs";
 export type ExportFormat = "pdf" | "docx" | "obsidian" | "notion";
 
 export interface AudioEstimate {
@@ -88,6 +88,7 @@ export interface PipelineResultData {
   pdf: string;
   pdfs: string[];
   outputs?: string[];
+  markdowns?: string[];
   output_dir: string;
   mode: OutputMode;
   size_bytes: number;
@@ -95,6 +96,27 @@ export interface PipelineResultData {
   audio_duration_sec: number;
   chunks: number;
   elapsed_sec: number;
+}
+
+export interface HistoryEntry {
+  id: string;
+  createdAtMs: number;
+  title: string;
+  mode: OutputMode;
+  outputDir: string;
+  outputs: string[];
+  markdowns: string[];
+  audioCount: number;
+  audioDurationSec: number;
+  elapsedSec: number;
+}
+
+export interface QueuedJob {
+  id: string;
+  label: string;
+  config: PipelineRunConfig;
+  status: "pending" | "running" | "done" | "error";
+  error?: string;
 }
 
 export interface PipelineErrorPayload {
