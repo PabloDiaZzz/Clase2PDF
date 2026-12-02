@@ -9,6 +9,7 @@ import {
   type ApiTestResult,
   type DroppedFile,
   type ErrorLogPayload,
+  type FileKind,
   type PipelineErrorPayload,
   type PipelineNdjsonEvent,
   type PipelineResultData,
@@ -99,6 +100,36 @@ export async function pickFiles(): Promise<string[]> {
         ],
       },
     ],
+  });
+  if (!selected) return [];
+  return Array.isArray(selected) ? selected : [selected];
+}
+
+export async function pickFilesByKind(kind: FileKind): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  const configByKind: Record<FileKind, { title: string; name: string; extensions: string[] }> = {
+    audio: {
+      title: "Añadir audios o vídeos de clase",
+      name: "Audios y vídeos",
+      extensions: ["mp3", "mp4", "m4a", "aac", "mka", "wav", "ogg", "opus", "flac", "webm", "wma"],
+    },
+    base_notes: {
+      title: "Añadir apuntes base",
+      name: "Documentos",
+      extensions: ["pdf", "docx", "txt", "md"],
+    },
+    doc: {
+      title: "Añadir guías y temarios",
+      name: "Documentos",
+      extensions: ["pdf", "docx", "txt", "md"],
+    },
+  };
+  const cfg = configByKind[kind];
+  const selected = await openDialog({
+    directory: false,
+    multiple: true,
+    title: cfg.title,
+    filters: [{ name: cfg.name, extensions: cfg.extensions }],
   });
   if (!selected) return [];
   return Array.isArray(selected) ? selected : [selected];
