@@ -53,6 +53,9 @@
   },
   "plugins": {
     "updater": {
+      "windows": {
+        "installMode": "passive"
+      },
       "endpoints": [
         "https://github.com/PabloDiaZzz/Clase2PDF/releases/latest/download/latest.json"
       ],
