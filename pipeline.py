@@ -3004,34 +3004,39 @@ def _export_pdf_fpdf2(body_html: str, md_text: str, pdf_path: Path):
     """Fallback puro Python con fpdf2 cuando Edge/Chrome no estan disponibles."""
     from fpdf import FPDF
 
-    pdf = FPDF(format="A4")
-    pdf.set_margins(18, 18, 18)
-    pdf.set_auto_page_break(auto=True, margin=18)
-    pdf.add_page()
-
     fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
     reg = fonts_dir / "segoeui.ttf"
     if not reg.exists():
         reg = fonts_dir / "arial.ttf"
-    if reg.exists():
-        family = "SysFont"
-        pdf.add_font(family, "", str(reg))
-        bold = fonts_dir / ("segoeuib.ttf" if reg.name == "segoeui.ttf" else "arialbd.ttf")
-        ital = fonts_dir / ("segoeuii.ttf" if reg.name == "segoeui.ttf" else "ariali.ttf")
-        pdf.add_font(family, "B", str(bold if bold.exists() else reg))
-        pdf.add_font(family, "I", str(ital if ital.exists() else reg))
-        pdf.set_font(family, size=10.5)
-        unicode_ok = True
-    else:
-        pdf.set_font("Helvetica", size=10.5)
-        unicode_ok = False
 
+    def _new_fpdf() -> tuple[FPDF, bool]:
+        doc = FPDF(format="A4")
+        doc.set_margins(18, 18, 18)
+        doc.set_auto_page_break(auto=True, margin=18)
+        doc.add_page()
+        if reg.exists():
+            family = "SysFont"
+            is_segoe = reg.name == "segoeui.ttf"
+            bold = fonts_dir / ("segoeuib.ttf" if is_segoe else "arialbd.ttf")
+            ital = fonts_dir / ("segoeuii.ttf" if is_segoe else "ariali.ttf")
+            bi = fonts_dir / ("segoeuiz.ttf" if is_segoe else "arialbi.ttf")
+            doc.add_font(family, "", str(reg))
+            doc.add_font(family, "B", str(bold if bold.exists() else reg))
+            doc.add_font(family, "I", str(ital if ital.exists() else reg))
+            doc.add_font(family, "BI", str(bi if bi.exists() else (bold if bold.exists() else reg)))
+            doc.set_font(family, size=10.5)
+            return doc, True
+        doc.set_font("Helvetica", size=10.5)
+        return doc, False
+
+    pdf, unicode_ok = _new_fpdf()
     safe_html = re.sub(r"<span[^>]*>(.*?)</span>", r"<i>\1</i>", body_html, flags=re.DOTALL)
     if not unicode_ok:
         safe_html = safe_html.encode("latin-1", "replace").decode("latin-1")
     try:
         pdf.write_html(safe_html)
     except Exception:
+        pdf, unicode_ok = _new_fpdf()
         txt = md_text if unicode_ok else md_text.encode("latin-1", "replace").decode("latin-1")
         pdf.multi_cell(0, 6, txt)
 
@@ -3075,6 +3080,7 @@ def export_pdf(md_text: str, pipe_dir: Path, pdf_path: Path):
     html_path.write_text(doc, encoding="utf-8")
     browser_err: Exception | None = None
     tmp_pdf = pdf_path.with_suffix(".tmp.pdf")
+    profile_dir = pipe_dir / "browser_profile"
     try:
         browser = find_browser()
         res = subprocess.run(
@@ -3082,6 +3088,9 @@ def export_pdf(md_text: str, pipe_dir: Path, pdf_path: Path):
                 browser,
                 "--headless=new",
                 "--disable-gpu",
+                "--no-first-run",
+                "--disable-extensions",
+                f"--user-data-dir={profile_dir}",
                 "--no-pdf-header-footer",
                 f"--print-to-pdf={tmp_pdf}",
                 html_path.as_uri(),
@@ -3089,6 +3098,7 @@ def export_pdf(md_text: str, pipe_dir: Path, pdf_path: Path):
             capture_output=True,
             text=True,
             timeout=120,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if res.returncode == 0 and tmp_pdf.exists() and tmp_pdf.stat().st_size > 200:
             tmp_pdf.replace(pdf_path)
@@ -3098,6 +3108,7 @@ def export_pdf(md_text: str, pipe_dir: Path, pdf_path: Path):
         browser_err = exc
     finally:
         tmp_pdf.unlink(missing_ok=True)
+        shutil.rmtree(profile_dir, ignore_errors=True)
 
     try:
         _export_pdf_fpdf2(body, md_text, pdf_path)
