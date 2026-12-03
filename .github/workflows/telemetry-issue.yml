@@ -9,7 +9,9 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  issues: read
+  contents: write
+  pull-requests: write
+  issues: write
 
 jobs:
   analyze-telemetry:
@@ -18,23 +20,25 @@ jobs:
       ((github.event.action == 'opened' && contains(github.event.issue.labels.*.name, 'telemetry')) ||
        (github.event.action == 'labeled' && github.event.label.name == 'telemetry'))
     runs-on: [self-hosted, Linux, clase2pdf-vps]
+    outputs:
+      pr_number: ${{ steps.agy.outputs.pr_number }}
+      head_branch: ${{ steps.agy.outputs.head_branch }}
     steps:
-      - name: Check weekly quota and dispatch Remote Agent
+      - name: Check weekly quota
+        id: quota
         shell: bash
-        env:
-          ISSUE_NUM: ${{ github.event.issue.number }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           AGY="/home/runner/.local/bin/agy"
           if [ ! -x "$AGY" ]; then
             echo "Aborting: agy binary not found at $AGY"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           if ! USAGE_JSON=$("$AGY" usage --json 2>&1); then
             echo "Aborting: agy usage --json failed: $USAGE_JSON"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -47,6 +51,7 @@ jobs:
 
           if [ -z "$REM" ]; then
             echo "Aborting: weekly quota bucket not found in agy usage output."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -56,8 +61,35 @@ jobs:
 
           if [ "$PASS" != "1" ]; then
             echo "Aborting: weekly quota remaining (${PCT}%) is <= 20%."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: steps.quota.outputs.proceed == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run agy analysis and open PR if needed
+        id: agy
+        if: steps.quota.outputs.proceed == 'true'
+        shell: bash
+        env:
+          ISSUE_NUM: ${{ github.event.issue.number }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          AGY="/home/runner/.local/bin/agy"
+          BRANCH="fix/telemetry-${ISSUE_NUM}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
 
           ISSUE_JSON=$(curl -fsSL \
             -H "Authorization: Bearer $GITHUB_TOKEN" \
@@ -68,7 +100,7 @@ jobs:
           ISSUE_BODY=$(printf '%s' "$ISSUE_JSON" | jq -r '.body // ""')
 
           PROMPT=$(cat <<EOF
-          Analiza el issue de telemetria #${ISSUE_NUM} del repositorio ${REPO}.
+          Analiza el issue de telemetria #${ISSUE_NUM} del repositorio ${REPO} en el directorio actual.
 
           Titulo: ${ISSUE_TITLE}
 
@@ -77,16 +109,146 @@ jobs:
 
           Instrucciones:
           1. Revisa summary, phases_sec, session.log, last_error.log (si existe) y el comentario del usuario.
-          2. Si es una ejecucion sana sin errores ni cuellos de botella accionables, deja un resumen breve en tu respuesta y termina SIN abrir PR.
+          2. Si es una ejecucion sana sin errores ni cuellos de botella accionables, responde brevemente confirmandolo y TERMINA SIN crear ninguna rama ni hacer push.
           3. Si detectas un bug real o un cuello de botella claro:
-             - Actualiza main (git fetch origin main) y crea la rama fix/telemetry-${ISSUE_NUM} desde origin/main.
+             - Crea la rama ${BRANCH} desde origin/main (git checkout -B ${BRANCH} origin/main).
              - Aplica un fix quirurgico siguiendo las reglas del proyecto.
-             - Verifica ejecutando una prueba/reproduccion concreta del fallo o cuello de botella, ademas de:
-               * python3 -m py_compile pipeline.py tools/build_manifest.py
-               * npm --prefix desktop run build
-             - Haz commit, push de fix/telemetry-${ISSUE_NUM} y abre un PR contra main indicando "Fixes #${ISSUE_NUM}", causa raiz y resultado exacto de las pruebas.
-             - El merge y la publicacion de la nueva version patch los realizara automaticamente el workflow telemetry-pr-release.yml cuando pasen los checks del PR.
+             - Verifica ejecutando: python3 -m py_compile pipeline.py tools/build_manifest.py y una prueba concreta del fallo o cuello de botella.
+             - Haz commit (sin incluir .telemetry-pr-body.md) y push a origin ${BRANCH}.
+             - Escribe un resumen breve (causa raiz, cambios y resultado exacto de las pruebas) en el archivo .telemetry-pr-body.md en la raiz del repo.
           EOF
           )
 
-          "$AGY" --remote-agent --project="Clase2PDF" --model=gemini-4-hydrogen-medium --dangerously-skip-permissions -p="$PROMPT"
+          "$AGY" --model=gemini-4-hydrogen-medium --dangerously-skip-permissions -p="$PROMPT"
+
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            PR_BODY="Fixes #${ISSUE_NUM}"
+            if [ -f .telemetry-pr-body.md ]; then
+              PR_BODY="${PR_BODY}"$'\n\n'"$(cat .telemetry-pr-body.md)"
+            fi
+            PR_PAYLOAD=$(jq -n \
+              --arg title "fix(telemetry): resolve issue #${ISSUE_NUM}" \
+              --arg head "$BRANCH" \
+              --arg base "main" \
+              --arg body "$PR_BODY" \
+              '{title: $title, head: $head, base: $base, body: $body}')
+
+            PR_RESP=$(curl -fsSL -X POST \
+              -H "Authorization: Bearer $GITHUB_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${REPO}/pulls" \
+              -d "$PR_PAYLOAD")
+
+            PR_NUM=$(printf '%s' "$PR_RESP" | jq -r '.number // empty')
+            if [ -n "$PR_NUM" ]; then
+              echo "Opened PR #${PR_NUM} from ${BRANCH}"
+              echo "pr_number=${PR_NUM}" >> "$GITHUB_OUTPUT"
+              echo "head_branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "No branch ${BRANCH} pushed; skipping PR creation."
+          fi
+
+  verify-merge-release:
+    needs: analyze-telemetry
+    if: needs.analyze-telemetry.outputs.pr_number != ''
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.release.outputs.release_tag }}
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.analyze-telemetry.outputs.head_branch }}
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Verify Python syntax & Desktop build
+        run: |
+          python3 -m py_compile pipeline.py tools/build_manifest.py
+          npm --prefix desktop ci
+          npm --prefix desktop run build
+
+      - name: Squash merge PR, bump patch version, tag, and sync feat
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUM: ${{ needs.analyze-telemetry.outputs.pr_number }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          gh pr merge "$PR_NUM" --squash --delete-branch
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin main
+          git checkout -B main origin/main
+
+          NEW_VER=$(python3 - <<'PY'
+          import json, pathlib, re
+
+          p_py = pathlib.Path("pipeline.py")
+          txt = p_py.read_text(encoding="utf-8")
+          m = re.search(r'VERSION\s*=\s*"(\d+)\.(\d+)\.(\d+)"', txt)
+          if not m:
+              raise SystemExit("VERSION not found in pipeline.py")
+          old_ver = f"{m.group(1)}.{m.group(2)}.{m.group(3)}"
+          new_ver = f"{m.group(1)}.{m.group(2)}.{int(m.group(3)) + 1}"
+
+          p_py.write_text(txt.replace(f'VERSION = "{old_ver}"', f'VERSION = "{new_ver}"', 1), encoding="utf-8")
+
+          for jp in ("desktop/package.json", "desktop/src-tauri/tauri.conf.json"):
+              p = pathlib.Path(jp)
+              data = json.loads(p.read_text(encoding="utf-8"))
+              data["version"] = new_ver
+              p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+          p_cargo = pathlib.Path("desktop/src-tauri/Cargo.toml")
+          ct = p_cargo.read_text(encoding="utf-8")
+          p_cargo.write_text(re.sub(r'(?m)^version\s*=\s*"[^"]+"', f'version = "{new_ver}"', ct, count=1), encoding="utf-8")
+
+          p_nav = pathlib.Path("desktop/src/components/layout/NavRail.tsx")
+          nt = p_nav.read_text(encoding="utf-8")
+          p_nav.write_text(nt.replace(f"v{old_ver}", f"v{new_ver}"), encoding="utf-8")
+
+          print(new_ver)
+          PY
+          )
+
+          python3 tools/build_manifest.py
+
+          git add pipeline.py desktop/package.json desktop/src-tauri/tauri.conf.json desktop/src-tauri/Cargo.toml desktop/src/components/layout/NavRail.tsx
+          git add -f manifest.json 2>/dev/null || true
+          git commit -m "chore(release): v${NEW_VER}"
+          git tag "v${NEW_VER}"
+          git push origin main
+          git push origin "v${NEW_VER}"
+
+          git fetch origin feat
+          git checkout -B feat origin/feat
+          git merge --ff-only main
+          git push origin feat
+
+          gh issue comment "$ISSUE_NUM" --body "PR #${PR_NUM} verificado y mergeado en \`main\`. Nueva version publicada: \`v${NEW_VER}\` (release en curso)."
+          echo "release_tag=v${NEW_VER}" >> "$GITHUB_OUTPUT"
+
+  release-desktop:
+    needs: verify-merge-release
+    if: needs.verify-merge-release.outputs.release_tag != ''
+    uses: ./.github/workflows/release-desktop.yml
+    with:
+      ref: ${{ needs.verify-merge-release.outputs.release_tag }}
+    secrets: inherit
