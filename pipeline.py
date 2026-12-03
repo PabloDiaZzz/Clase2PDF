@@ -54,13 +54,81 @@ THEME = Theme(
 )
 console = Console(theme=THEME)
 
-APP_VERSION = "2.2.3"
+APP_VERSION = "2.3.0"
 
 
 def _load_genai():
     from google import genai
     from google.genai import types
     return genai, types
+
+
+def _scrub_private_text(text: str) -> str:
+    """Elimina claves API y rutas de usuario Windows antes de escribir en session.log."""
+    s = str(text or "")
+    s = re.sub(r"AIza[0-9A-Za-z\-_]{20,}", "[REDACTED_KEY]", s)
+    s = re.sub(r"AQ\.[0-9A-Za-z\-_]{20,}", "[REDACTED_KEY]", s)
+    s = re.sub(r"[A-Za-z]:\\Users\\[^\\\s\"']+", r"C:\\Users\\<user>", s, flags=re.IGNORECASE)
+    return s
+
+
+class SessionLogger:
+    """Log de sesion anonimo en tiempo real + resumen estructurado de telemetria."""
+
+    def __init__(self, log_path: Path, base_summary: dict | None = None):
+        self.log_path = log_path
+        self._lock = threading.Lock()
+        self.summary: dict = dict(base_summary or {})
+        self.summary.setdefault("phases_sec", {})
+        self.summary.setdefault("retries", 0)
+        self.summary.setdefault("key_switches", 0)
+        self.summary.setdefault("model_fallbacks", 0)
+        self.summary.setdefault("pdf_engines", [])
+
+    def log(self, event: str, **fields):
+        ts = time.strftime("%H:%M:%S")
+        parts = [f"[{ts}]", event]
+        for k, v in fields.items():
+            if v is None:
+                continue
+            val = _scrub_private_text(str(v)).replace("\r", " ").replace("\n", " ")
+            if len(val) > 160:
+                val = val[:157] + "..."
+            parts.append(f"{k}={val}")
+        line = " ".join(parts) + "\n"
+        with self._lock:
+            try:
+                self.log_path.parent.mkdir(parents=True, exist_ok=True)
+                with self.log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(line)
+            except OSError:
+                pass
+
+    def inc(self, key: str, delta: int = 1):
+        with self._lock:
+            self.summary[key] = int(self.summary.get(key, 0)) + delta
+
+    def set_phase(self, name: str, sec: float):
+        with self._lock:
+            self.summary.setdefault("phases_sec", {})[name] = round(sec, 2)
+
+    def add_pdf_engine(self, engine: str):
+        with self._lock:
+            engines = self.summary.setdefault("pdf_engines", [])
+            if engine and engine not in engines:
+                engines.append(engine)
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return json.loads(json.dumps(self.summary))
+
+
+_SESSION_LOG: SessionLogger | None = None
+
+
+def _slog(event: str, **fields):
+    if _SESSION_LOG is not None:
+        _SESSION_LOG.log(event, **fields)
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
@@ -897,6 +965,9 @@ def call_with_retry(fn, label: str, delays=RETRY_DELAYS, on_status=None, *, retr
             kind = _classify_error(exc)
             if (kind in ("transient", "server_busy") or (kind == "rate_limit" and retry_rate_limit)) and idx < len(delays):
                 wait = delays[idx]
+                if _SESSION_LOG is not None:
+                    _SESSION_LOG.inc("retries", 1)
+                _slog("api_retry", label=label, kind=kind, attempt=f"{idx + 1}/{len(delays)}", wait_sec=wait)
                 msg = f"[warn]Reintentando ({idx + 1}/{len(delays)}) en {wait}s...[/]"
                 if on_status:
                     on_status(msg)
@@ -986,6 +1057,7 @@ def generate_with_fallback(
                 if kind == "server_busy":
                     if has_fallback_model:
                         pool.mark_model_busy(model, 120.0)
+                        _slog("api_model_cooldown", model=model, sec=120, reason="503")
                     break
                 if kind == "model_not_found":
                     break
@@ -996,6 +1068,9 @@ def generate_with_fallback(
                 if c_pos + 1 < len(candidates):
                     if preferred_key_idx is None:
                         pool.select(candidates[c_pos + 1])
+                    if _SESSION_LOG is not None:
+                        _SESSION_LOG.inc("key_switches", 1)
+                    _slog("api_key_switch", label=label, model=model, reason=kind)
                     msg = "[warn]Cambiando de clave...[/]"
                     if on_status:
                         on_status(msg)
@@ -1010,6 +1085,9 @@ def generate_with_fallback(
                         pass
 
         if has_fallback_model and last_exc is not None:
+            if _SESSION_LOG is not None:
+                _SESSION_LOG.inc("model_fallbacks", 1)
+            _slog("api_model_fallback", label=label, from_model=model, to_model=ordered_models[m_idx + 1], reason=_classify_error(last_exc))
             msg = "[warn]Cambiando de modelo...[/]"
             if on_status:
                 on_status(msg)
@@ -2348,6 +2426,10 @@ def _process_one_audio(
     trim_silence: bool = True,
 ) -> tuple[list[Path], float]:
     row_key = f"audio_{idx}"
+    t_audio_0 = time.perf_counter()
+    in_size_mb = round(audio.stat().st_size / (1024 * 1024), 2)
+    in_dur = 0.0
+    fallback_no_trim = False
     low_prio = (
         subprocess.BELOW_NORMAL_PRIORITY_CLASS | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if os.name == "nt"
@@ -2355,8 +2437,9 @@ def _process_one_audio(
     )
     fp = _file_fingerprint(audio, trim_silence=trim_silence)
     clean_mp3 = clean_dir / f"{fp}_{audio.stem}_limpio.mp3"
+    cached_clean = clean_mp3.exists()
 
-    if not clean_mp3.exists():
+    if not cached_clean:
         ui.update_row(row_key, "[accent]Procesando 0%[/]", "")
         in_dur = get_duration(audio)
         af_filter = build_adaptive_filter(audio, low_prio, in_dur=in_dur, trim_silence=trim_silence)
@@ -2371,6 +2454,7 @@ def _process_one_audio(
                 lambda p: ui.update_row(row_key, f"[accent]Procesando {p}%[/]", ""),
             )
             if trim_silence and in_dur >= 5.0 and get_duration(clean_tmp) < 1.0:
+                fallback_no_trim = True
                 af_fallback = build_adaptive_filter(audio, low_prio, in_dur=in_dur, trim_silence=False)
                 _run_ffmpeg_with_progress(
                     audio,
@@ -2384,13 +2468,45 @@ def _process_one_audio(
         except Exception:
             clean_tmp.unlink(missing_ok=True)
             raise
+    else:
+        in_dur = get_duration(audio)
 
     dur = get_duration(clean_mp3)
+    out_mb = round(clean_mp3.stat().st_size / (1024 * 1024), 2) if clean_mp3.exists() else 0.0
     if dur <= 0.0:
-        dur = get_duration(audio)
+        dur = in_dur or get_duration(audio)
+        _slog(
+            "step_audio_clean",
+            idx=idx,
+            ext=audio.suffix.lower(),
+            in_mb=in_size_mb,
+            out_mb=out_mb,
+            in_sec=round(in_dur, 1),
+            out_sec=round(dur, 1),
+            clean_sec=round(time.perf_counter() - t_audio_0, 2),
+            trim_silence=trim_silence,
+            fallback_no_trim=fallback_no_trim,
+            cached=cached_clean,
+            chunks=1,
+        )
         ui.update_row(row_key, "[ok]✓ Listo[/]", fmt_duration(dur) if dur > 0 else "listo")
         return [clean_mp3], dur
     if dur <= CHUNK_SECONDS + 120:
+        _slog(
+            "step_audio_clean",
+            idx=idx,
+            ext=audio.suffix.lower(),
+            in_mb=in_size_mb,
+            out_mb=out_mb,
+            in_sec=round(in_dur, 1),
+            out_sec=round(dur, 1),
+            saved_silence_sec=round(max(0.0, in_dur - dur), 1),
+            clean_sec=round(time.perf_counter() - t_audio_0, 2),
+            trim_silence=trim_silence,
+            fallback_no_trim=fallback_no_trim,
+            cached=cached_clean,
+            chunks=1,
+        )
         ui.update_row(row_key, "[ok]✓ Listo[/]", fmt_duration(dur))
         return [clean_mp3], dur
 
@@ -2427,6 +2543,21 @@ def _process_one_audio(
         start += step
         part += 1
 
+    _slog(
+        "step_audio_clean",
+        idx=idx,
+        ext=audio.suffix.lower(),
+        in_mb=in_size_mb,
+        out_mb=out_mb,
+        in_sec=round(in_dur, 1),
+        out_sec=round(dur, 1),
+        saved_silence_sec=round(max(0.0, in_dur - dur), 1),
+        clean_sec=round(time.perf_counter() - t_audio_0, 2),
+        trim_silence=trim_silence,
+        fallback_no_trim=fallback_no_trim,
+        cached=cached_clean,
+        chunks=len(chunks),
+    )
     ui.update_row(row_key, "[ok]✓ Listo[/]", f"{fmt_duration(dur)} ({len(chunks)} partes)")
     return chunks, dur
 
@@ -2757,6 +2888,7 @@ def analyze_chunks_with_decisions(
     extract_notices: bool = True,
 ) -> tuple[list[int], list[str]]:
     """Evalua descansos/relleno y avisos del profesor sobre todos los bloques en 1 sola peticion."""
+    t_an0 = time.perf_counter()
     all_indices = list(range(len(transcripts)))
     if not transcripts or (not filter_filler and not extract_notices):
         return all_indices, []
@@ -2830,6 +2962,14 @@ def analyze_chunks_with_decisions(
             if len(notices) >= 6:
                 break
 
+    _slog(
+        "step_analyze",
+        elapsed_sec=round(time.perf_counter() - t_an0, 2),
+        chunks_in=len(transcripts),
+        chunks_kept=len(kept),
+        filler_dropped=len(transcripts) - len(kept),
+        notices=len(notices),
+    )
     return kept, notices
 
 
@@ -2967,6 +3107,13 @@ def transcribe_chunks(
                 if clean_cached != raw_cached:
                     _save_tx(tx_file, clean_cached)
                 results[i - 1] = clean_cached
+                _slog(
+                    "step_chunk_tx",
+                    idx=i,
+                    total=len(chunks),
+                    cached=True,
+                    words=len(clean_cached.split()),
+                )
                 ui.update_row(row_key, "[ok]✓ Listo[/]", f"{len(clean_cached.split()):,} palabras")
                 ui.set_progress(advance=1)
         else:
@@ -2981,15 +3128,21 @@ def transcribe_chunks(
     ) -> tuple[str, str]:
         row_key = f"tx_{i}"
         tx_file = tx_dir / f"{chunk.stem}{tx_suffix}.txt"
+        t_chunk_0 = time.perf_counter()
+        chunk_mb = round(chunk.stat().st_size / (1024 * 1024), 2) if chunk.exists() else 0.0
+        chunk_dur = round(get_duration(chunk), 1)
         ui.update_row(row_key, "[accent]Transcribiendo...[/]", "")
         up_item = pre_up
+        t_up_0 = time.perf_counter()
         if up_item is None:
             up_item = _upload_and_wait(
                 chunk,
                 on_status=lambda msg, rk=row_key: ui.update_row(rk, msg),
                 key_idx=pref_idx,
             )
+        upload_sec = round(time.perf_counter() - t_up_0, 2)
         try:
+            t_tx_0 = time.perf_counter()
             raw_text, model_used = _transcribe_once(
                 chunk,
                 up_item,
@@ -3001,11 +3154,14 @@ def transcribe_chunks(
             clean_text, dropped_w = _clean_repetition_loops(raw_text)
             suspicious = _is_suspicious_transcript(raw_text, clean_text, dropped_w)
             low_quality = False
+            q_score = None
             if use_decisions and quality_judge and not force_anti_loop and not suspicious:
                 q_score = judge_transcript_quality(pool, clean_text, f"{i}/{len(chunks)}", preferred_key_idx=pref_idx)
                 if q_score is not None and q_score < 1.35:
                     low_quality = True
+            loop_retried = False
             if not force_anti_loop and (suspicious or low_quality):
+                loop_retried = True
                 reason_msg = "Bucle detectado, reintentando..." if suspicious else "Calidad baja (decision-1), reintentando..."
                 ui.update_row(row_key, f"[warn]{reason_msg}[/]", "")
                 retry_raw, retry_model = _transcribe_once(
@@ -3020,15 +3176,37 @@ def transcribe_chunks(
                 model_used = retry_model
             else:
                 text = clean_text
+            tx_sec = round(time.perf_counter() - t_tx_0, 2)
             if not text.strip():
                 raise RuntimeError(f"Transcripcion vacia en bloque {i}/{len(chunks)}.")
+            n_fixed = 0
+            disambig_sec = 0.0
             if use_decisions and disambiguate and vocab:
+                t_dis_0 = time.perf_counter()
                 text, n_fixed = disambiguate_chunk_terms(
                     pool, chunk, text, vocab, f"{i}/{len(chunks)}", preferred_key_idx=pref_idx
                 )
+                disambig_sec = round(time.perf_counter() - t_dis_0, 2)
                 if n_fixed > 0:
                     ui.update_row(row_key, "[accent]Siglas ajustadas[/]", f"{n_fixed} correcciones")
             _save_tx(tx_file, text)
+            _slog(
+                "step_chunk_tx",
+                idx=i,
+                total=len(chunks),
+                cached=False,
+                dur_sec=chunk_dur,
+                size_mb=chunk_mb,
+                upload_sec=upload_sec,
+                tx_sec=tx_sec,
+                total_sec=round(time.perf_counter() - t_chunk_0, 2),
+                model=model_used,
+                words=len(text.split()),
+                loop_retry=loop_retried,
+                quality_score=round(q_score, 2) if q_score is not None else None,
+                disambig_fixed=n_fixed,
+                disambig_sec=disambig_sec,
+            )
             ui.update_row(row_key, "[ok]✓ Listo[/]", f"{len(text.split()):,} palabras")
             ui.set_progress(advance=1)
             return text, model_used
@@ -3113,6 +3291,7 @@ def synthesize_notes(
     on_status=None,
     extra_instructions: str = "",
 ) -> tuple[str, str]:
+    t_syn0 = time.perf_counter()
     if on_status is None:
         ui.update_row("review", "[accent]Revisando...[/]", "")
     joined = "\n\n".join(
@@ -3243,6 +3422,16 @@ Instrucciones estrictas:
     md_text = strip_markdown_fences(resp.text or "")
     if not md_text.strip():
         raise RuntimeError("Respuesta vacia del modelo al generar el documento.")
+    _slog(
+        "step_synthesize",
+        elapsed_sec=round(time.perf_counter() - t_syn0, 2),
+        model=used_model,
+        in_words=sum(len(t.split()) for t in transcripts),
+        out_words=len(md_text.split()),
+        guides=len(guide_docs or []),
+        base_notes=len(base_notes or []),
+        style_only=style_only,
+    )
     if on_status is None:
         ui.update_row("review", "[ok]✓ Listo[/]", "")
     return md_text, used_model
@@ -3427,7 +3616,7 @@ def _bmp_safe(text: str) -> str:
     return "".join(ch for ch in _sanitize_xml_text(text) if ord(ch) <= 0xFFFF)
 
 
-def _export_pdf_fpdf2(body_html: str, md_text: str, pdf_path: Path):
+def _export_pdf_fpdf2(body_html: str, md_text: str, pdf_path: Path) -> str:
     """Fallback puro Python con fpdf2 en 3 niveles cuando Edge/Chrome no estan disponibles."""
     import fpdf as fpdf_mod
     from fpdf import FPDF
@@ -3502,7 +3691,7 @@ def _export_pdf_fpdf2(body_html: str, md_text: str, pdf_path: Path):
     if not unicode_ok:
         safe_html = safe_html.encode("latin-1", "replace").decode("latin-1")
 
-    rendered = False
+    rendered_tier = ""
     # Nivel 1: HTML estructurado con tag_styles Unicode (evita fuente Courier Latin-1 en <code>/<pre>)
     try:
         if FontFace is not None:
@@ -3519,12 +3708,12 @@ def _export_pdf_fpdf2(body_html: str, md_text: str, pdf_path: Path):
         else:
             no_code_html = re.sub(r"</?(?:pre|code)[^>]*>", lambda m: "<p>" if m.group(0).startswith("<p") else ("</p>" if m.group(0).startswith("</p") else ""), safe_html)
             pdf.write_html(no_code_html)
-        rendered = True
+        rendered_tier = "fpdf2_tier1"
     except Exception:
-        rendered = False
+        rendered_tier = ""
 
     # Nivel 2: Texto plano linea a linea con fuente Unicode
-    if not rendered:
+    if not rendered_tier:
         try:
             pdf, unicode_ok, _, _ = _new_fpdf(force_core=False)
             txt = _bmp_safe(md_text)
@@ -3532,16 +3721,17 @@ def _export_pdf_fpdf2(body_html: str, md_text: str, pdf_path: Path):
                 txt = txt.encode("latin-1", "replace").decode("latin-1")
             for ln in txt.splitlines():
                 _safe_multi_cell(pdf, ln)
-            rendered = True
+            rendered_tier = "fpdf2_tier2"
         except Exception:
-            rendered = False
+            rendered_tier = ""
 
     # Nivel 3: Emergencia con fuente core Helvetica + latin-1
-    if not rendered:
+    if not rendered_tier:
         pdf, _, _, _ = _new_fpdf(force_core=True)
         txt = _sanitize_xml_text(md_text).encode("latin-1", "replace").decode("latin-1")
         for ln in txt.splitlines():
             _safe_multi_cell(pdf, ln)
+        rendered_tier = "fpdf2_tier3"
 
     tmp_pdf = pdf_path.with_suffix(".tmp.pdf")
     try:
@@ -3549,9 +3739,10 @@ def _export_pdf_fpdf2(body_html: str, md_text: str, pdf_path: Path):
         os.replace(tmp_pdf, pdf_path)
     finally:
         tmp_pdf.unlink(missing_ok=True)
+    return rendered_tier
 
 
-def export_pdf(md_text: str, pipe_dir: Path, pdf_path: Path):
+def export_pdf(md_text: str, pipe_dir: Path, pdf_path: Path) -> str:
     pdf_path = pdf_path.resolve()
     html_path = (pipe_dir / "doc.html").resolve()
     body = md_to_html(_sanitize_xml_text(md_text))
@@ -3617,7 +3808,7 @@ def export_pdf(md_text: str, pipe_dir: Path, pdf_path: Path):
                 )
                 if res.returncode == 0 and tmp_pdf.exists() and tmp_pdf.stat().st_size > 200:
                     os.replace(tmp_pdf, pdf_path)
-                    return
+                    return Path(browser).stem.lower()
                 err_txt = (res.stderr or res.stdout or "").strip()
                 browser_errors.append(f"{Path(browser).name} ({headless_flag}, rc={res.returncode}): {err_txt[:180]}")
             except (subprocess.TimeoutExpired, OSError) as exc:
@@ -3627,7 +3818,7 @@ def export_pdf(md_text: str, pipe_dir: Path, pdf_path: Path):
                 shutil.rmtree(profile_dir, ignore_errors=True)
 
     try:
-        _export_pdf_fpdf2(body, md_text, pdf_path)
+        return _export_pdf_fpdf2(body, md_text, pdf_path)
     except Exception as fpdf_err:
         detail = " | ".join(browser_errors) if browser_errors else "sin navegador"
         raise RuntimeError(f"Error exportando PDF ({detail}; fpdf2: {fpdf_err})") from fpdf_err
@@ -4266,6 +4457,7 @@ def main():
 
     render_intro(root_dir, audios, docs, max_workers, target_console=console, base_notes=base_notes)
 
+    global _SESSION_LOG
     non_interactive = (not sys.stdin.isatty()) or bool(os.environ.get("CI"))
     models_used: list[str] = []
     api_keys: list[tuple[int, str]] = []
@@ -4278,6 +4470,51 @@ def main():
             legacy_pipe_dir=pipe_dir,
         )
         api_keys = get_or_prompt_api_keys(runtime_dir, non_interactive=non_interactive, legacy_pipe_dir=pipe_dir)
+        active_fmts_init = list(dict.fromkeys(args.formats or ["pdf"]))
+        audio_total_mb = round(sum(a.stat().st_size for a in audios) / (1024 * 1024), 2)
+        audio_exts = sorted({a.suffix.lower() for a in audios})
+        _SESSION_LOG = SessionLogger(
+            runtime_dir / "session.log",
+            base_summary={
+                "app_version": APP_VERSION,
+                "os": os.name,
+                "python": sys.version.split()[0],
+                "cpu_count": os.cpu_count() or 1,
+                "mode": output_mode,
+                "formats": active_fmts_init,
+                "api_keys_count": len(api_keys),
+                "max_workers": max_workers,
+                "chunk_minutes": round(CHUNK_SECONDS / 60, 1),
+                "trim_silence": not args.no_trim_silence,
+                "no_decisions": bool(args.no_decisions),
+                "quality_judge": not args.no_quality_judge,
+                "disambiguate": not args.no_disambiguate,
+                "filter_filler": not args.no_filter_filler,
+                "extract_notices": not args.no_extract_notices,
+                "has_extra_instructions": bool((args.extra_instructions or "").strip()),
+                "audio_count": len(audios),
+                "audio_exts": audio_exts,
+                "audio_total_mb": audio_total_mb,
+                "doc_count": len(docs),
+                "base_notes_count": len(base_notes),
+            },
+        )
+        _slog(
+            "run_start",
+            version=APP_VERSION,
+            mode=output_mode,
+            formats="+".join(active_fmts_init),
+            api_keys=len(api_keys),
+            max_workers=max_workers,
+            chunk_min=round(CHUNK_SECONDS / 60, 1),
+            audios=len(audios),
+            audio_exts=",".join(audio_exts),
+            audio_mb=audio_total_mb,
+            docs=len(docs),
+            base_notes=len(base_notes),
+            trim_silence=not args.no_trim_silence,
+            decisions=not args.no_decisions,
+        )
         pipe_dir.mkdir(exist_ok=True)
         _hide_dir_windows(pipe_dir)
 
@@ -4303,12 +4540,18 @@ def main():
             if live is not None:
                 ui.attach_live(live)
 
+            t_voc_0 = time.perf_counter()
             if context_docs:
                 ui.set_progress(description=f"Paso 1/{total_steps} · Leyendo apuntes...", total=1, completed=0)
             vocab, vocab_model = extract_vocabulary(pool, context_docs, pipe_dir, ui)
             if vocab_model and vocab_model not in models_used:
                 models_used.append(vocab_model)
+            if context_docs:
+                voc_sec = time.perf_counter() - t_voc_0
+                _SESSION_LOG.set_phase("vocab", voc_sec)
+                _slog("step_vocab", elapsed_sec=round(voc_sec, 2), docs=len(context_docs), terms=len(vocab), model=vocab_model or "cache")
 
+            t_aud_0 = time.perf_counter()
             chunks, total_audio_sec = clean_and_split_audios(
                 audios,
                 pipe_dir,
@@ -4317,6 +4560,12 @@ def main():
                 step_label=f"Paso {1 + step_off}/{total_steps}",
                 trim_silence=not args.no_trim_silence,
             )
+            aud_sec = time.perf_counter() - t_aud_0
+            _SESSION_LOG.set_phase("audio_clean", aud_sec)
+            _SESSION_LOG.summary["total_audio_sec"] = round(total_audio_sec, 1)
+            _SESSION_LOG.summary["total_chunks"] = len(chunks)
+            _slog("step_audio_total", elapsed_sec=round(aud_sec, 2), total_audio_sec=round(total_audio_sec, 1), chunks=len(chunks))
+
             extra_instr = (args.extra_instructions or "").strip()
             tx_kwargs: dict = {
                 "step_label": f"Paso {2 + step_off}/{total_steps}",
@@ -4326,6 +4575,7 @@ def main():
             }
             if extra_instr:
                 tx_kwargs["extra_instructions"] = extra_instr
+            t_tx_0 = time.perf_counter()
             transcripts, tx_models = transcribe_chunks(
                 pool,
                 chunks,
@@ -4334,9 +4584,18 @@ def main():
                 ui,
                 **tx_kwargs,
             )
+            tx_total_sec = time.perf_counter() - t_tx_0
+            _SESSION_LOG.set_phase("transcribe", tx_total_sec)
             for m in tx_models:
                 if m not in models_used:
                     models_used.append(m)
+            _slog(
+                "step_transcribe_total",
+                elapsed_sec=round(tx_total_sec, 2),
+                chunks=len(chunks),
+                words=sum(len(t.split()) for t in transcripts),
+                models=",".join(tx_models) or "cache",
+            )
 
             teacher_notices: list[str] = []
             if not args.no_decisions and (not args.no_filter_filler or not args.no_extract_notices):
@@ -4630,8 +4889,17 @@ def main():
                 ui.update_row("pdf", "[accent]Exportando...[/]", f"{j_idx}/{len(synthesized)}" if len(synthesized) > 1 else "")
 
                 if "pdf" in active_formats:
+                    t_exp_0 = time.perf_counter()
                     pdf_out = unique_output_path(output_dir / f"{stem}.pdf")
-                    export_pdf(md_text, pipe_dir, pdf_out)
+                    pdf_eng = export_pdf(md_text, pipe_dir, pdf_out)
+                    _SESSION_LOG.add_pdf_engine(pdf_eng)
+                    _slog(
+                        "step_export",
+                        fmt="pdf",
+                        engine=pdf_eng,
+                        elapsed_sec=round(time.perf_counter() - t_exp_0, 2),
+                        kb=round(pdf_out.stat().st_size / 1024, 1),
+                    )
                     generated_pdfs.append(pdf_out)
                     generated_outputs.append(pdf_out)
                     if args.keep_md and "obsidian" not in active_formats and "notion" not in active_formats:
@@ -4640,20 +4908,26 @@ def main():
                         generated_outputs.append(md_out)
 
                 if "docx" in active_formats:
+                    t_exp_0 = time.perf_counter()
                     docx_out = unique_output_path(output_dir / f"{stem}.docx")
                     export_docx(md_text, docx_out)
+                    _slog("step_export", fmt="docx", elapsed_sec=round(time.perf_counter() - t_exp_0, 2), kb=round(docx_out.stat().st_size / 1024, 1))
                     generated_outputs.append(docx_out)
 
                 if "obsidian" in active_formats:
+                    t_exp_0 = time.perf_counter()
                     obs_name = f"{stem}.obsidian.md" if "notion" in active_formats else f"{stem}.md"
                     obs_out = unique_output_path(output_dir / obs_name)
                     export_obsidian_md(md_text, obs_out, topic_titles[j_idx - 1], topic_titles, output_mode)
+                    _slog("step_export", fmt="obsidian", elapsed_sec=round(time.perf_counter() - t_exp_0, 2), kb=round(obs_out.stat().st_size / 1024, 1))
                     generated_outputs.append(obs_out)
 
                 if "notion" in active_formats:
+                    t_exp_0 = time.perf_counter()
                     not_name = f"{stem}.notion.md" if "obsidian" in active_formats else f"{stem}.md"
                     not_out = unique_output_path(output_dir / not_name)
                     export_notion_md(md_text, not_out)
+                    _slog("step_export", fmt="notion", elapsed_sec=round(time.perf_counter() - t_exp_0, 2), kb=round(not_out.stat().st_size / 1024, 1))
                     generated_outputs.append(not_out)
 
             total_kb = sum(p.stat().st_size for p in generated_outputs) / 1024
@@ -4666,6 +4940,15 @@ def main():
         elapsed = time.time() - t0
         if not generated_pdfs and not generated_outputs:
             raise RuntimeError("No se genero ningun archivo de salida.")
+        _SESSION_LOG.summary["models_used"] = list(models_used)
+        _SESSION_LOG.summary["outputs_count"] = len(generated_outputs)
+        _SESSION_LOG.summary["total_elapsed_sec"] = round(elapsed, 2)
+        _slog(
+            "run_done",
+            elapsed_sec=round(elapsed, 2),
+            outputs=len(generated_outputs),
+            models=",".join(models_used) or "cache",
+        )
         if args.json_out:
             primary_file = generated_pdfs[0] if generated_pdfs else generated_outputs[0]
             emit_json(
@@ -4682,6 +4965,7 @@ def main():
                     "audio_duration_sec": round(total_audio_sec, 1),
                     "chunks": len(chunks),
                     "elapsed_sec": round(elapsed, 2),
+                    "telemetry": _SESSION_LOG.snapshot(),
                 },
                 warnings=[],
             )
@@ -4694,6 +4978,7 @@ def main():
             )
         sys.exit(EXIT_OK)
     except KeyboardInterrupt:
+        _slog("run_cancelled", elapsed_sec=round(time.time() - t0, 2))
         emit_error(
             _CLIError(
                 code="CANCELLED",
@@ -4706,9 +4991,11 @@ def main():
         )
         sys.exit(EXIT_CANCELLED)
     except _CLIError as err:
+        _slog("run_error", code=err.code, msg=err.message)
         emit_error(err, args.json_out, console)
         sys.exit(err.exit_code)
     except Exception as exc:
+        _slog("run_error", exc=exc.__class__.__name__, msg=str(exc)[:160], elapsed_sec=round(time.time() - t0, 2))
         msg = str(exc).lower()
         if (
             any(

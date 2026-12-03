@@ -1,4 +1,5 @@
-import { AlertTriangle, Square } from "lucide-react";
+import { AlertTriangle, BarChart3, Check, Square } from "lucide-react";
+import { useState } from "react";
 import { ResultSummary } from "@/components/progress/ResultSummary";
 import { StageTable } from "@/components/progress/StageTable";
 import type { RunStatus } from "@/hooks/usePipelineRun";
@@ -18,6 +19,7 @@ interface RunProgressViewProps {
   onBackToStudio: () => void;
   onOpenLogs: () => void;
   onEditMarkdown?: () => void;
+  onSendTelemetry?: () => Promise<void>;
 }
 
 export function RunProgressView({
@@ -33,8 +35,26 @@ export function RunProgressView({
   onBackToStudio,
   onOpenLogs,
   onEditMarkdown,
+  onSendTelemetry,
 }: RunProgressViewProps) {
+  const [sendingStats, setSendingStats] = useState(false);
+  const [statsSent, setStatsSent] = useState(false);
+  const [statsError, setStatsError] = useState<string | null>(null);
   const pct = status === "done" ? 100 : Math.min(100, Math.round((completed / Math.max(1, total)) * 100));
+
+  const handleSendStats = async () => {
+    if (!onSendTelemetry || sendingStats || statsSent) return;
+    setSendingStats(true);
+    setStatsError(null);
+    try {
+      await onSendTelemetry();
+      setStatsSent(true);
+    } catch (err) {
+      setStatsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSendingStats(false);
+    }
+  };
 
   if (status === "idle") {
     return (
@@ -114,15 +134,34 @@ export function RunProgressView({
                   onClick={onOpenLogs}
                   className="rounded-md border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface dark:border-border-dark dark:bg-surface-elevated-dark dark:text-ink-dark"
                 >
-                  Ver last_error.log
+                  Ver diagnóstico
                 </button>
+                {onSendTelemetry ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleSendStats()}
+                    disabled={sendingStats || statsSent}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-60 dark:bg-primary-dark"
+                  >
+                    {statsSent ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />}
+                    {statsSent ? "Estadísticas enviadas" : sendingStats ? "Enviando…" : "Enviar estadísticas anónimas"}
+                  </button>
+                ) : null}
               </div>
+              {statsError ? <p className="mt-2 text-xs text-danger">{statsError}</p> : null}
             </div>
           </div>
         </div>
       ) : null}
 
-      {result ? <ResultSummary result={result} onNewClass={onBackToStudio} onEditMarkdown={onEditMarkdown} /> : null}
+      {result ? (
+        <ResultSummary
+          result={result}
+          onNewClass={onBackToStudio}
+          onEditMarkdown={onEditMarkdown}
+          onSendTelemetry={onSendTelemetry}
+        />
+      ) : null}
 
       <StageTable rows={rows} />
     </div>

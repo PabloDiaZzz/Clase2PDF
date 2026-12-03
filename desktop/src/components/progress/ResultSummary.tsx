@@ -1,4 +1,5 @@
-import { CheckCircle2, ExternalLink, FileEdit, FolderOpen, RotateCcw } from "lucide-react";
+import { BarChart3, Check, CheckCircle2, ExternalLink, FileEdit, FolderOpen, RotateCcw } from "lucide-react";
+import { useState } from "react";
 import { basename, formatBytes, formatDuration } from "@/lib/format";
 import { openLocalFile, revealLocalItem } from "@/services/engine.api";
 import type { PipelineResultData } from "@/types/pipeline.types";
@@ -7,10 +8,28 @@ interface ResultSummaryProps {
   result: PipelineResultData;
   onNewClass: () => void;
   onEditMarkdown?: () => void;
+  onSendTelemetry?: () => Promise<void>;
 }
 
-export function ResultSummary({ result, onNewClass, onEditMarkdown }: ResultSummaryProps) {
+export function ResultSummary({ result, onNewClass, onEditMarkdown, onSendTelemetry }: ResultSummaryProps) {
   const outputs = result.outputs && result.outputs.length > 0 ? result.outputs : result.pdfs;
+  const [sendingStats, setSendingStats] = useState(false);
+  const [statsSent, setStatsSent] = useState(false);
+  const [statsError, setStatsError] = useState<string | null>(null);
+
+  const handleSendStats = async () => {
+    if (!onSendTelemetry || sendingStats || statsSent) return;
+    setSendingStats(true);
+    setStatsError(null);
+    try {
+      await onSendTelemetry();
+      setStatsSent(true);
+    } catch (err) {
+      setStatsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSendingStats(false);
+    }
+  };
 
   return (
     <section className="rounded-lg border border-success/30 bg-surface-elevated p-5 dark:bg-surface-elevated-dark">
@@ -29,7 +48,23 @@ export function ResultSummary({ result, onNewClass, onEditMarkdown }: ResultSumm
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onSendTelemetry ? (
+            <button
+              type="button"
+              onClick={() => void handleSendStats()}
+              disabled={sendingStats || statsSent}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:border-primary disabled:opacity-65 dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark"
+              title="Envía tiempos y métricas anónimas (sin archivos ni claves)"
+            >
+              {statsSent ? (
+                <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+              ) : (
+                <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {statsSent ? "Estadísticas enviadas" : sendingStats ? "Enviando…" : "Enviar estadísticas anónimas"}
+            </button>
+          ) : null}
           {result.markdowns && result.markdowns.length > 0 && onEditMarkdown ? (
             <button
               type="button"
@@ -50,6 +85,7 @@ export function ResultSummary({ result, onNewClass, onEditMarkdown }: ResultSumm
           </button>
         </div>
       </div>
+      {statsError ? <p className="mt-2 text-xs text-danger">{statsError}</p> : null}
 
       <ul className="mt-4 divide-y divide-border rounded-md border border-border dark:divide-border-dark dark:border-border-dark">
         {outputs.map((outPath) => {

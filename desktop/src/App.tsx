@@ -22,7 +22,10 @@ import { useTheme } from "@/hooks/useTheme";
 import { useUpdater } from "@/hooks/useUpdater";
 import { useWorkspaceFiles } from "@/hooks/useWorkspaceFiles";
 import { basename } from "@/lib/format";
+import { readErrorLog, readSessionLog } from "@/services/engine.api";
+import { sendAnonymousTelemetry } from "@/services/telemetry.api";
 import type { AppView, PipelineRunConfig } from "@/types/pipeline.types";
+import pkgJson from "../package.json";
 
 const DEFAULT_OPTIONS: StudioOptions = {
   mode: "apuntes",
@@ -129,8 +132,32 @@ export function App() {
     void pipeline.start(next.config);
   }, [pipeline, queue]);
 
-  // Save completed runs to history and advance queued jobs automatically.
+  const handleSendTelemetry = useCallback(async () => {
+    const [errLog, sessLog] = await Promise.all([readErrorLog(), readSessionLog()]);
+    const hasErr = (errLog.exists && errLog.content.trim().length > 0) || pipeline.status === "error";
+    const combined = [
+      sessLog.content.trim(),
+      errLog.exists && errLog.content.trim() ? `\n--- last_error.log ---\n${errLog.content.trim()}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    await sendAnonymousTelemetry({
+      version: pkgJson.version,
+      hasError: hasErr,
+      summary: {
+        ...(pipeline.result?.telemetry ?? {}),
+        status: pipeline.status,
+        errorCode: pipeline.error?.code ?? null,
+      },
+      sessionLog: combined,
+    });
+  }, [pipeline.error?.code, pipeline.result?.telemetry, pipeline.status]);
+
+  // Refresh error/session logs and save completed runs to history.
   useEffect(() => {
+    if (pipeline.status === "done" || pipeline.status === "error") {
+      void errorLog.refresh();
+    }
     if (pipeline.status === "done" && pipeline.result) {
       const res = pipeline.result;
       const outputs = res.outputs && res.outputs.length > 0 ? res.outputs : res.pdfs;
@@ -202,6 +229,10 @@ export function App() {
           hasErrorLog={errorLog.hasContent}
           theme={theme}
           onToggleTheme={toggleTheme}
+          checkingUpdate={updater.checking}
+          updateCheckMessage={updater.checkMessage}
+          onCheckUpdate={() => void updater.checkNow()}
+          onSendTelemetry={handleSendTelemetry}
         />
 
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -300,6 +331,7 @@ export function App() {
                         })
                     : undefined
                 }
+                onSendTelemetry={handleSendTelemetry}
               />
             </div>
           ) : activeView === "history" ? (
@@ -335,10 +367,14 @@ export function App() {
             <div className="flex-1 overflow-y-auto">
               <ErrorLogView
                 log={errorLog.log}
+                sessionLog={errorLog.sessionLog}
                 loading={errorLog.loading}
                 error={errorLog.error}
+                appVersion={pkgJson.version}
+                lastTelemetry={pipeline.result?.telemetry}
                 onRefresh={errorLog.refresh}
                 onClear={errorLog.clear}
+                onClearSession={errorLog.clearSession}
               />
             </div>
           )}

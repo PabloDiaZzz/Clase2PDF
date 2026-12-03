@@ -97,6 +97,7 @@ export interface PipelineResultData {
   audio_duration_sec: number;
   chunks: number;
   elapsed_sec: number;
+  telemetry?: Record<string, unknown>;
 }
 
 export interface HistoryEntry {

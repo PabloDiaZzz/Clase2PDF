@@ -1,10 +1,10 @@
 mod engine;
 
 use engine::{
-    add_api_key, add_history_entry, cancel_pipeline, clear_error_log, clear_history, delete_api,
-    delete_history_entry, list_apis, load_history, probe_audio_estimate, read_error_log,
-    read_text_file, render_markdown, run_pipeline, scan_paths, test_apis, write_text_file,
-    ActiveProcess,
+    add_api_key, add_history_entry, append_session_log, cancel_pipeline, clear_error_log,
+    clear_history, clear_session_log, delete_api, delete_history_entry, list_apis, load_history,
+    probe_audio_estimate, read_error_log, read_session_log, read_text_file, render_markdown,
+    run_pipeline, scan_paths, test_apis, write_text_file, ActiveProcess,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -12,6 +12,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(ActiveProcess::default())
         .setup(|_| {
+            engine::reset_session_logs_on_startup();
             std::thread::spawn(engine::cleanup_legacy_appdata);
             Ok(())
         })
@@ -29,6 +30,9 @@ pub fn run() {
             cancel_pipeline,
             read_error_log,
             clear_error_log,
+            read_session_log,
+            clear_session_log,
+            append_session_log,
             probe_audio_estimate,
             load_history,
             add_history_entry,

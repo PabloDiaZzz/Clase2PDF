@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { clearErrorLog, readErrorLog } from "@/services/engine.api";
+import { clearErrorLog, clearSessionLog, readErrorLog, readSessionLog } from "@/services/engine.api";
 import type { ErrorLogPayload } from "@/types/pipeline.types";
 
 const EMPTY_LOG: ErrorLogPayload = {
@@ -11,13 +11,15 @@ const EMPTY_LOG: ErrorLogPayload = {
 
 export function useErrorLog(live: boolean) {
   const [log, setLog] = useState<ErrorLogPayload>(EMPTY_LOG);
+  const [sessionLog, setSessionLog] = useState<ErrorLogPayload>(EMPTY_LOG);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      const next = await readErrorLog();
-      setLog(next);
+      const [nextErr, nextSession] = await Promise.all([readErrorLog(), readSessionLog()]);
+      setLog(nextErr);
+      setSessionLog(nextSession);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -45,12 +47,20 @@ export function useErrorLog(live: boolean) {
     await refresh();
   }, [refresh]);
 
+  const clearSession = useCallback(async () => {
+    setError(null);
+    await clearSessionLog();
+    await refresh();
+  }, [refresh]);
+
   return {
     log,
+    sessionLog,
     loading,
     error,
     hasContent: log.exists && log.content.trim().length > 0,
     refresh,
     clear,
+    clearSession,
   };
 }

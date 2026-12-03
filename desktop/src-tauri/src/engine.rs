@@ -714,6 +714,25 @@ pub async fn run_pipeline(
         args.push(extra.to_string());
     }
 
+    let run_meta = format!(
+        "ui_run_start mode={} audios={} docs={} base_notes={} formats={} chunk_min={} max_workers={} trim_silence={} no_decisions={} quality_judge={} disambiguate={} filter_filler={} extract_notices={} has_extra_instr={}",
+        config.mode,
+        config.audios.len(),
+        config.docs.len(),
+        config.base_notes.len(),
+        if config.formats.is_empty() { "pdf".to_string() } else { config.formats.join("+") },
+        config.chunk_minutes,
+        config.max_workers,
+        config.trim_silence,
+        config.no_decisions,
+        config.quality_judge,
+        config.disambiguate_terms,
+        config.filter_filler,
+        config.extract_notices,
+        config.extra_instructions.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false),
+    );
+    append_session_log_raw(&run_meta);
+
     let mut cmd = build_engine_command(&app, &args)?;
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -795,12 +814,20 @@ pub async fn run_pipeline(
 
         match status {
             Some(Ok(exit)) if exit.success() => {
-                if let Ok(val) = serde_json::from_str::<Value>(stdout_text.trim()) {
+                let json_line = stdout_text
+                    .lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|l| l.starts_with('{'))
+                    .unwrap_or_else(|| stdout_text.trim());
+                if let Ok(val) = serde_json::from_str::<Value>(json_line) {
                     if let Some(data) = val.get("data") {
+                        append_session_log_raw("ui_run_end status=ok");
                         let _ = app_handle.emit("pipeline:done", data);
                         return;
                     }
                 }
+                append_session_log_raw("ui_run_end status=error code=INVALID_OUTPUT");
                 let _ = app_handle.emit(
                     "pipeline:error",
                     PipelineErrorPayload {
@@ -811,12 +838,20 @@ pub async fn run_pipeline(
                 );
             }
             Some(Ok(_)) => {
-                if let Ok(val) = serde_json::from_str::<Value>(stdout_text.trim()) {
+                let json_line = stdout_text
+                    .lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|l| l.starts_with('{'))
+                    .unwrap_or_else(|| stdout_text.trim());
+                if let Ok(val) = serde_json::from_str::<Value>(json_line) {
                     if let Some(err) = val.get("error") {
+                        let code = err.get("code").and_then(Value::as_str).unwrap_or("ERROR");
+                        append_session_log_raw(&format!("ui_run_end status=error code={code}"));
                         let _ = app_handle.emit(
                             "pipeline:error",
                             PipelineErrorPayload {
-                                code: err.get("code").and_then(Value::as_str).unwrap_or("ERROR").into(),
+                                code: code.into(),
                                 message: err
                                     .get("message")
                                     .and_then(Value::as_str)
@@ -828,6 +863,7 @@ pub async fn run_pipeline(
                         return;
                     }
                 }
+                append_session_log_raw("ui_run_end status=error code=PROCESS_FAILED");
                 let _ = app_handle.emit(
                     "pipeline:error",
                     PipelineErrorPayload {
@@ -842,6 +878,7 @@ pub async fn run_pipeline(
                 );
             }
             Some(Err(e)) => {
+                append_session_log_raw(&format!("ui_run_end status=error code=WAIT_ERROR detail={e}"));
                 let _ = app_handle.emit(
                     "pipeline:error",
                     PipelineErrorPayload {
@@ -852,6 +889,7 @@ pub async fn run_pipeline(
                 );
             }
             None => {
+                append_session_log_raw("ui_run_end status=cancelled");
                 let _ = app_handle.emit(
                     "pipeline:error",
                     PipelineErrorPayload {
@@ -876,8 +914,53 @@ pub async fn cancel_pipeline(state: State<'_, ActiveProcess>) -> Result<(), Stri
     Ok(())
 }
 
-#[tauri::command]
-pub async fn read_error_log() -> Result<ErrorLogPayload, String> {
+fn unix_ms_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn append_session_log_raw(line: &str) {
+    let Some(dir) = runtime_appdata_dir() else {
+        return;
+    };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("session.log");
+    let clean = line.replace('\r', " ").replace('\n', " ");
+    let entry = format!("[{}] {}\n", unix_ms_now(), clean.trim());
+    if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = fh.write_all(entry.as_bytes());
+    }
+}
+
+pub fn reset_session_logs_on_startup() {
+    let Some(dir) = runtime_appdata_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let err_path = dir.join("last_error.log");
+    if err_path.is_file() {
+        let prev_path = dir.join("prev_error.log");
+        let _ = std::fs::remove_file(&prev_path);
+        if std::fs::rename(&err_path, &prev_path).is_err() {
+            let _ = std::fs::remove_file(&err_path);
+        }
+    }
+    let session_path = dir.join("session.log");
+    let header = format!(
+        "[{}] session_start app_version={} os={}\n",
+        unix_ms_now(),
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS
+    );
+    let _ = std::fs::write(session_path, header);
+}
+
+fn read_log_file_tail(file_name: &str) -> Result<ErrorLogPayload, String> {
     let Some(dir) = runtime_appdata_dir() else {
         return Ok(ErrorLogPayload {
             exists: false,
@@ -886,7 +969,7 @@ pub async fn read_error_log() -> Result<ErrorLogPayload, String> {
             updated_at_ms: None,
         });
     };
-    let log_path = dir.join("last_error.log");
+    let log_path = dir.join(file_name);
     let path_str = log_path.to_string_lossy().into_owned();
     if !log_path.is_file() {
         return Ok(ErrorLogPayload {
@@ -897,7 +980,7 @@ pub async fn read_error_log() -> Result<ErrorLogPayload, String> {
         });
     }
 
-    let bytes = std::fs::read(&log_path).map_err(|e| format!("No se pudo leer last_error.log: {e}"))?;
+    let bytes = std::fs::read(&log_path).map_err(|e| format!("No se pudo leer {file_name}: {e}"))?;
     const MAX_BYTES: usize = 200 * 1024;
     let slice = if bytes.len() > MAX_BYTES {
         &bytes[bytes.len() - MAX_BYTES..]
@@ -920,6 +1003,11 @@ pub async fn read_error_log() -> Result<ErrorLogPayload, String> {
 }
 
 #[tauri::command]
+pub async fn read_error_log() -> Result<ErrorLogPayload, String> {
+    read_log_file_tail("last_error.log")
+}
+
+#[tauri::command]
 pub async fn clear_error_log() -> Result<(), String> {
     if let Some(dir) = runtime_appdata_dir() {
         let log_path = dir.join("last_error.log");
@@ -927,6 +1015,32 @@ pub async fn clear_error_log() -> Result<(), String> {
             std::fs::remove_file(log_path).map_err(|e| format!("No se pudo borrar last_error.log: {e}"))?;
         }
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn read_session_log() -> Result<ErrorLogPayload, String> {
+    read_log_file_tail("session.log")
+}
+
+#[tauri::command]
+pub async fn clear_session_log() -> Result<(), String> {
+    if let Some(dir) = runtime_appdata_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let session_path = dir.join("session.log");
+        let header = format!(
+            "[{}] session_cleared app_version={}\n",
+            unix_ms_now(),
+            env!("CARGO_PKG_VERSION")
+        );
+        std::fs::write(session_path, header).map_err(|e| format!("No se pudo limpiar session.log: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn append_session_log(line: String) -> Result<(), String> {
+    append_session_log_raw(&line);
     Ok(())
 }
 
@@ -1114,6 +1228,11 @@ pub async fn render_markdown(
         args.push("--formats".into());
         args.extend(formats);
     }
+    append_session_log_raw(&format!(
+        "ui_render_md formats={}",
+        if formats.is_empty() { "pdf".to_string() } else { formats.join("+") }
+    ));
+
     let mut cmd = build_engine_command(&app, &args)?;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
     let out = cmd.output().await.map_err(|e| format!("Error lanzando render_markdown: {e}"))?;

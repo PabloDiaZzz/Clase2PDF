@@ -1,4 +1,17 @@
-import { Activity, BookOpen, FileWarning, FolderOpen, History, KeyRound, Moon, Sun } from "lucide-react";
+import {
+  Activity,
+  BarChart3,
+  BookOpen,
+  Check,
+  FileWarning,
+  FolderOpen,
+  History,
+  KeyRound,
+  Moon,
+  RefreshCw,
+  Sun,
+} from "lucide-react";
+import { useState } from "react";
 import { cn } from "@/lib/cn";
 import type { AppView } from "@/types/pipeline.types";
 
@@ -11,6 +24,10 @@ interface NavRailProps {
   hasErrorLog: boolean;
   theme: "light" | "dark";
   onToggleTheme: () => void;
+  checkingUpdate: boolean;
+  updateCheckMessage: string | null;
+  onCheckUpdate: () => void;
+  onSendTelemetry: () => Promise<void>;
 }
 
 export function NavRail({
@@ -22,7 +39,29 @@ export function NavRail({
   hasErrorLog,
   theme,
   onToggleTheme,
+  checkingUpdate,
+  updateCheckMessage,
+  onCheckUpdate,
+  onSendTelemetry,
 }: NavRailProps) {
+  const [sendingStats, setSendingStats] = useState(false);
+  const [statsFeedback, setStatsFeedback] = useState<"ok" | "err" | null>(null);
+
+  const handleSendStats = async () => {
+    if (sendingStats) return;
+    setSendingStats(true);
+    setStatsFeedback(null);
+    try {
+      await onSendTelemetry();
+      setStatsFeedback("ok");
+      window.setTimeout(() => setStatsFeedback(null), 3500);
+    } catch {
+      setStatsFeedback("err");
+      window.setTimeout(() => setStatsFeedback(null), 3500);
+    } finally {
+      setSendingStats(false);
+    }
+  };
   const navItems: Array<{
     id: AppView;
     label: string;
@@ -93,7 +132,45 @@ export function NavRail({
         </nav>
       </div>
 
-      <div className="flex flex-col gap-2 border-t border-border pt-3 dark:border-border-dark">
+      <div className="flex flex-col gap-1.5 border-t border-border pt-3 dark:border-border-dark">
+        <button
+          type="button"
+          onClick={onCheckUpdate}
+          disabled={checkingUpdate}
+          className="flex items-center justify-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium text-ink-muted transition-colors hover:bg-surface hover:text-ink disabled:opacity-60 md:justify-start dark:text-ink-muted-dark dark:hover:bg-surface-dark dark:hover:text-ink-dark"
+          title="Comprobar si hay una nueva versión disponible"
+          aria-label="Comprobar actualizaciones"
+        >
+          <RefreshCw className={cn("h-4 w-4 shrink-0", checkingUpdate && "animate-spin")} aria-hidden="true" />
+          <span className="hidden truncate md:inline">
+            {updateCheckMessage || (checkingUpdate ? "Comprobando…" : "Buscar actualizaciones")}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void handleSendStats()}
+          disabled={sendingStats}
+          className="flex items-center justify-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium text-ink-muted transition-colors hover:bg-surface hover:text-ink disabled:opacity-60 md:justify-start dark:text-ink-muted-dark dark:hover:bg-surface-dark dark:hover:text-ink-dark"
+          title="Enviar estadísticas y log anónimo de esta sesión"
+          aria-label="Enviar estadísticas anónimas"
+        >
+          {statsFeedback === "ok" ? (
+            <Check className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+          ) : (
+            <BarChart3 className="h-4 w-4 shrink-0" aria-hidden="true" />
+          )}
+          <span className={cn("hidden truncate md:inline", statsFeedback === "err" && "text-danger")}>
+            {sendingStats
+              ? "Enviando…"
+              : statsFeedback === "ok"
+                ? "Enviado ✓"
+                : statsFeedback === "err"
+                  ? "Error al enviar"
+                  : "Enviar estadísticas"}
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={onToggleTheme}
@@ -107,7 +184,7 @@ export function NavRail({
           )}
           <span className="hidden md:inline">{theme === "dark" ? "Tema claro" : "Tema oscuro"}</span>
         </button>
-        <p className="hidden px-2.5 font-mono text-xs text-ink-muted md:block dark:text-ink-muted-dark">v2.2.3</p>
+        <p className="hidden px-2.5 font-mono text-xs text-ink-muted md:block dark:text-ink-muted-dark">v2.3.0</p>
       </div>
     </aside>
   );

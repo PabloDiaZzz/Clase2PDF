@@ -301,6 +301,28 @@ export async function clearErrorLog(): Promise<void> {
   await invoke("clear_error_log");
 }
 
+export async function readSessionLog(): Promise<ErrorLogPayload> {
+  if (!isTauriRuntime()) {
+    return {
+      exists: true,
+      path: "%LOCALAPPDATA%\\Clase2PDF\\session.log",
+      content: "[preview] session_start app_version=2.2.3 os=windows",
+      updatedAtMs: Date.now(),
+    };
+  }
+  return invoke<ErrorLogPayload>("read_session_log");
+}
+
+export async function clearSessionLog(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("clear_session_log");
+}
+
+export async function appendSessionLog(line: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("append_session_log", { line });
+}
+
 export async function probeAudioEstimate(
   paths: string[],
   chunkMinutes: number,
