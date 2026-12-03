@@ -26,6 +26,37 @@ jobs:
           $issueNum = [int]$env:ISSUE_NUM
           Set-Location $repoDir
 
+          $agyExe = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
+          if (-not (Test-Path $agyExe)) {
+            Write-Host "Aborting: agy.exe not found at $agyExe"
+            exit 0
+          }
+
+          $usageRaw = & $agyExe usage --json 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "Aborting: agy usage --json failed (exit $LASTEXITCODE): $usageRaw"
+            exit 0
+          }
+
+          try {
+            $usageJson = $usageRaw | ConvertFrom-Json
+            $geminiGroup = $usageJson.command.data.groups | Where-Object { $_.name -eq 'Gemini Models' } | Select-Object -First 1
+            $weeklyBucket = $geminiGroup.buckets | Where-Object { $_.id -eq 'gemini-weekly' -or $_.window -eq 'weekly' } | Select-Object -First 1
+            if ($null -eq $weeklyBucket -or $null -eq $weeklyBucket.remaining_fraction) {
+              Write-Host "Aborting: weekly quota bucket not found in agy usage output."
+              exit 0
+            }
+            $remainingPct = [math]::Round([double]$weeklyBucket.remaining_fraction * 100, 1)
+            Write-Host "Gemini Models weekly quota remaining: $remainingPct%"
+            if ([double]$weeklyBucket.remaining_fraction -le 0.20) {
+              Write-Host "Aborting: weekly quota remaining ($remainingPct%) is <= 20%."
+              exit 0
+            }
+          } catch {
+            Write-Host "Aborting: failed to parse agy usage JSON: $_"
+            exit 0
+          }
+
           $prompt = @"
           Analiza el issue de telemetria #$issueNum del repositorio PabloDiaZzz/Clase2PDF en "$repoDir".
 
@@ -46,4 +77,4 @@ jobs:
              - Si no se puede confirmar el fallo o alguna prueba falla: deja el PR abierto sin hacer merge ni release, y comenta el estado en #$issueNum.
           "@
 
-          & "C:\Users\pablo\.gemini\antigravity\bin\agentapi.bat" new-conversation --title "Telemetry #$issueNum" $prompt
+          & "C:\Users\pablo\.gemini\antigravity\bin\agentapi.bat" new-conversation --model=gemini-4-hydrogen-medium --title "Telemetry #$issueNum" $prompt
