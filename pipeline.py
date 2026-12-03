@@ -19,6 +19,8 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
+import textwrap
 import threading
 import time
 import traceback
@@ -52,7 +54,7 @@ THEME = Theme(
 )
 console = Console(theme=THEME)
 
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.2.2"
 
 
 def _load_genai():
@@ -1044,6 +1046,20 @@ def decisions_with_fallback(
     raise RuntimeError("No hay claves disponibles para Decisions API.")
 
 
+def _decision_float(ans, attr: str, default: float) -> float:
+    """Extrae de forma segura un flotante finito desde una respuesta Decisions API."""
+    if ans is None:
+        return default
+    val = ans.get(attr) if isinstance(ans, dict) else getattr(ans, attr, None)
+    if val is None:
+        return default
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
 class PipelineUI:
     """Tabla de estado en vivo + barra de progreso unificada sin scroll spam."""
 
@@ -1660,7 +1676,7 @@ def select_and_slice_docs(
                 if isinstance(answers, dict) and answers:
                     selected = [
                         d for idx, d in enumerate(docs)
-                        if float(getattr(answers.get(f"doc_{idx}"), "noul", 0.0)) >= decision_threshold
+                        if _decision_float(answers.get(f"doc_{idx}"), "noul", 0.0) >= decision_threshold
                     ]
                     if DECISION_MODEL not in used_models:
                         used_models.append(DECISION_MODEL)
@@ -1765,7 +1781,7 @@ def select_and_slice_docs(
                             on_status=lambda msg: ui.update_row(row_key, msg),
                         )
                         if isinstance(c_answers, dict) and "is_relevant" in c_answers:
-                            if float(getattr(c_answers["is_relevant"], "noul", 1.0)) >= decision_threshold:
+                            if _decision_float(c_answers.get("is_relevant"), "noul", 1.0) >= decision_threshold:
                                 kept_ranges.append((p_start, p_end))
                             if DECISION_MODEL not in used_models:
                                 used_models.append(DECISION_MODEL)
@@ -2121,18 +2137,37 @@ def _enforce_job_transcript_budget(
 
 
 def get_duration(path: Path) -> float:
-    res = subprocess.run(
-        [
-            "ffprobe", "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1",
-            str(path),
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return float(res.stdout.strip())
+    """Devuelve duracion en segundos con ffprobe o 0.0 si no se puede determinar."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    for entry in ("format=duration", "stream=duration"):
+        try:
+            res = subprocess.run(
+                [
+                    "ffprobe", "-v", "error",
+                    "-show_entries", entry,
+                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    str(path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                creationflags=flags,
+            )
+        except Exception:
+            continue
+        for line in (res.stdout or "").splitlines():
+            s = line.strip()
+            if not s or s.upper() == "N/A":
+                continue
+            try:
+                val = float(s)
+                if math.isfinite(val) and val > 0:
+                    return val
+            except ValueError:
+                continue
+    return 0.0
 
 
 def _last_float(pattern: str, text: str) -> float | None:
@@ -2284,7 +2319,11 @@ def _process_one_audio(
     trim_silence: bool = True,
 ) -> tuple[list[Path], float]:
     row_key = f"audio_{idx}"
-    low_prio = subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
+    low_prio = (
+        subprocess.BELOW_NORMAL_PRIORITY_CLASS | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if os.name == "nt"
+        else 0
+    )
     fp = _file_fingerprint(audio, trim_silence=trim_silence)
     clean_mp3 = clean_dir / f"{fp}_{audio.stem}_limpio.mp3"
 
@@ -2302,12 +2341,26 @@ def _process_one_audio(
                 low_prio,
                 lambda p: ui.update_row(row_key, f"[accent]Procesando {p}%[/]", ""),
             )
+            if trim_silence and in_dur >= 5.0 and get_duration(clean_tmp) < 1.0:
+                af_fallback = build_adaptive_filter(audio, low_prio, in_dur=in_dur, trim_silence=False)
+                _run_ffmpeg_with_progress(
+                    audio,
+                    af_fallback,
+                    clean_tmp,
+                    in_dur,
+                    low_prio,
+                    lambda p: ui.update_row(row_key, f"[accent]Procesando {p}%[/]", ""),
+                )
             os.replace(clean_tmp, clean_mp3)
         except Exception:
             clean_tmp.unlink(missing_ok=True)
             raise
 
     dur = get_duration(clean_mp3)
+    if dur <= 0.0:
+        dur = get_duration(audio)
+        ui.update_row(row_key, "[ok]✓ Listo[/]", fmt_duration(dur) if dur > 0 else "listo")
+        return [clean_mp3], dur
     if dur <= CHUNK_SECONDS + 120:
         ui.update_row(row_key, "[ok]✓ Listo[/]", fmt_duration(dur))
         return [clean_mp3], dur
@@ -2322,14 +2375,19 @@ def _process_one_audio(
             ui.update_row(row_key, "[accent]Procesando...[/]", f"parte {part}")
             chunk_tmp = chunk_path.with_suffix(".tmp.mp3")
             try:
-                subprocess.run(
+                res_split = subprocess.run(
                     [
                         "ffmpeg", "-y", "-ss", str(start), "-t", str(CHUNK_SECONDS),
                         "-i", str(clean_mp3), "-c", "copy", str(chunk_tmp), "-loglevel", "error",
                     ],
-                    check=True,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     creationflags=low_prio,
                 )
+                if res_split.returncode != 0:
+                    raise RuntimeError(f"Error dividiendo {audio.name}: {(res_split.stderr or '').strip()}")
                 os.replace(chunk_tmp, chunk_path)
             except Exception:
                 chunk_tmp.unlink(missing_ok=True)
@@ -2512,8 +2570,11 @@ def judge_transcript_quality(
             preferred_key_idx=preferred_key_idx,
         )
         ans = answers.get("quality")
-        score = getattr(ans, "score", None)
-        return float(score) if score is not None else None
+        raw_score = ans.get("score") if isinstance(ans, dict) else getattr(ans, "score", None)
+        if raw_score is None:
+            return None
+        val = float(raw_score)
+        return val if math.isfinite(val) else None
     except Exception:
         return None
 
@@ -2629,8 +2690,8 @@ def disambiguate_chunk_terms(
                 preferred_key_idx=preferred_key_idx,
             )
             ans = answers.get("term_choice")
-            choice = getattr(ans, "choice", None)
-            conf = float(getattr(ans, "confidence", 0.0) or 0.0)
+            choice = ans.get("choice") if isinstance(ans, dict) else getattr(ans, "choice", None)
+            conf = _decision_float(ans, "confidence", 0.0)
             if choice and choice.startswith("opt_") and conf >= 0.72:
                 opt_i = int(choice.split("_", 1)[1])
                 if 0 <= opt_i < len(cands):
@@ -2697,7 +2758,7 @@ def analyze_chunks_with_decisions(
         is_filler = False
         if filter_filler and len(transcripts) > 1:
             ans_f = answers.get(f"filler_{idx}")
-            if getattr(ans_f, "noul", 0.0) >= 0.85:
+            if _decision_float(ans_f, "noul", 0.0) >= 0.85:
                 is_filler = True
         if not is_filler:
             kept.append(idx)
@@ -2713,7 +2774,7 @@ def analyze_chunks_with_decisions(
         seen_n: set[str] = set()
         for idx in kept:
             ans_n = answers.get(f"notice_{idx}")
-            if getattr(ans_n, "noul", 0.0) < 0.65:
+            if _decision_float(ans_n, "noul", 0.0) < 0.65:
                 continue
             for sent in re.split(r"(?<=[.!?])\s+|\n+", transcripts[idx]):
                 s_clean = re.sub(r"\s+", " ", sent.strip())
@@ -3184,17 +3245,27 @@ def format_inline(text: str) -> str:
     return text
 
 
+_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _sanitize_xml_text(text: str) -> str:
+    """Elimina bytes nulos y caracteres de control incompatibles con XML/DOCX/PDF."""
+    return _XML_CTRL_RE.sub("", text or "")
+
+
 def _render_table(rows: list[str]) -> str:
     parsed = [[c.strip() for c in r.strip("|").split("|")] for r in rows]
     if len(parsed) >= 2 and all(re.fullmatch(r":?-{2,}:?", c) for c in parsed[1]):
         header, body = parsed[0], parsed[2:]
     else:
         header, body = parsed[0], parsed[1:]
+    n_cols = max(1, len(header))
     parts = ["<table><thead><tr>"]
     parts.extend(f"<th>{format_inline(c)}</th>" for c in header)
     parts.append("</tr></thead><tbody>")
     for row in body:
-        parts.append("<tr>" + "".join(f"<td>{format_inline(c)}</td>" for c in row) + "</tr>")
+        norm = (row[:n_cols] + [""] * max(0, n_cols - len(row)))
+        parts.append("<tr>" + "".join(f"<td>{format_inline(c)}</td>" for c in norm) + "</tr>")
     parts.append("</tbody></table>")
     return "".join(parts)
 
@@ -3244,18 +3315,10 @@ def md_to_html(md_text: str) -> str:
         if s == "---":
             close_list()
             out.append("<hr>")
-        elif s.startswith("#### "):
+        elif hm := re.match(r"^(#{1,6})\s+(.*)$", s):
             close_list()
-            out.append(f"<h4>{format_inline(s[5:])}</h4>")
-        elif s.startswith("### "):
-            close_list()
-            out.append(f"<h3>{format_inline(s[4:])}</h3>")
-        elif s.startswith("## "):
-            close_list()
-            out.append(f"<h2>{format_inline(s[3:])}</h2>")
-        elif s.startswith("# "):
-            close_list()
-            out.append(f"<h1>{format_inline(s[2:])}</h1>")
+            lvl = len(hm.group(1))
+            out.append(f"<h{lvl}>{format_inline(hm.group(2))}</h{lvl}>")
         elif s.startswith("> "):
             close_list()
             out.append(f"<blockquote>{format_inline(s[2:])}</blockquote>")
@@ -3281,7 +3344,8 @@ def md_to_html(md_text: str) -> str:
     return "\n".join(out)
 
 
-def find_browser() -> str:
+def find_browsers() -> list[str]:
+    """Devuelve rutas unicas de navegadores Chromium instalados en orden de preferencia."""
     local_app = os.environ.get("LOCALAPPDATA", "")
     candidates = [
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -3291,67 +3355,164 @@ def find_browser() -> str:
         r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
         str(Path(local_app) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe") if local_app else "",
     ]
+    found: list[str] = []
+    seen: set[str] = set()
     for c in candidates:
         if c and Path(c).exists():
-            return c
+            norm = os.path.normcase(os.path.abspath(c))
+            if norm not in seen:
+                seen.add(norm)
+                found.append(c)
     for name in ("msedge", "chrome", "brave"):
-        found = shutil.which(name)
-        if found:
-            return found
-    raise FileNotFoundError("No se encontro Edge ni Chrome para exportar a PDF.")
+        w = shutil.which(name)
+        if w:
+            norm = os.path.normcase(os.path.abspath(w))
+            if norm not in seen:
+                seen.add(norm)
+                found.append(w)
+    return found
+
+
+def find_browser() -> str:
+    browsers = find_browsers()
+    if not browsers:
+        raise FileNotFoundError("No se encontro Edge ni Chrome para exportar a PDF.")
+    return browsers[0]
+
+
+def _bmp_safe(text: str) -> str:
+    """Elimina caracteres fuera del plano BMP (>U+FFFF) y de control para fuentes TTF clasicas."""
+    return "".join(ch for ch in _sanitize_xml_text(text) if ord(ch) <= 0xFFFF)
 
 
 def _export_pdf_fpdf2(body_html: str, md_text: str, pdf_path: Path):
-    """Fallback puro Python con fpdf2 cuando Edge/Chrome no estan disponibles."""
+    """Fallback puro Python con fpdf2 en 3 niveles cuando Edge/Chrome no estan disponibles."""
+    import fpdf as fpdf_mod
     from fpdf import FPDF
 
+    FontFace = getattr(fpdf_mod, "FontFace", None)
     fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
     reg = fonts_dir / "segoeui.ttf"
     if not reg.exists():
         reg = fonts_dir / "arial.ttf"
+    mono_reg = fonts_dir / "consola.ttf"
+    if not mono_reg.exists():
+        mono_reg = fonts_dir / "cour.ttf"
 
-    def _new_fpdf() -> tuple[FPDF, bool]:
+    def _new_fpdf(force_core: bool = False) -> tuple[FPDF, bool, str, str]:
         doc = FPDF(format="A4")
         doc.set_margins(18, 18, 18)
         doc.set_auto_page_break(auto=True, margin=18)
         doc.add_page()
-        if reg.exists():
-            family = "SysFont"
-            is_segoe = reg.name == "segoeui.ttf"
-            bold = fonts_dir / ("segoeuib.ttf" if is_segoe else "arialbd.ttf")
-            ital = fonts_dir / ("segoeuii.ttf" if is_segoe else "ariali.ttf")
-            bi = fonts_dir / ("segoeuiz.ttf" if is_segoe else "arialbi.ttf")
-            doc.add_font(family, "", str(reg))
-            doc.add_font(family, "B", str(bold if bold.exists() else reg))
-            doc.add_font(family, "I", str(ital if ital.exists() else reg))
-            doc.add_font(family, "BI", str(bi if bi.exists() else (bold if bold.exists() else reg)))
-            doc.set_font(family, size=10.5)
-            return doc, True
-        doc.set_font("Helvetica", size=10.5)
-        return doc, False
+        if not force_core and reg.exists():
+            try:
+                family = "SysFont"
+                is_segoe = reg.name == "segoeui.ttf"
+                bold = fonts_dir / ("segoeuib.ttf" if is_segoe else "arialbd.ttf")
+                ital = fonts_dir / ("segoeuii.ttf" if is_segoe else "ariali.ttf")
+                bi = fonts_dir / ("segoeuiz.ttf" if is_segoe else "arialbi.ttf")
+                doc.add_font(family, "", str(reg))
+                doc.add_font(family, "B", str(bold if bold.exists() else reg))
+                doc.add_font(family, "I", str(ital if ital.exists() else reg))
+                doc.add_font(family, "BI", str(bi if bi.exists() else (bold if bold.exists() else reg)))
 
-    pdf, unicode_ok = _new_fpdf()
-    safe_html = re.sub(r"<span[^>]*>(.*?)</span>", r"<i>\1</i>", body_html, flags=re.DOTALL)
+                mono_family = family
+                if mono_reg.exists():
+                    try:
+                        is_con = mono_reg.name == "consola.ttf"
+                        mb = fonts_dir / ("consolab.ttf" if is_con else "courbd.ttf")
+                        mi = fonts_dir / ("consolai.ttf" if is_con else "couri.ttf")
+                        mbi = fonts_dir / ("consolaz.ttf" if is_con else "courbi.ttf")
+                        doc.add_font("SysMono", "", str(mono_reg))
+                        doc.add_font("SysMono", "B", str(mb if mb.exists() else mono_reg))
+                        doc.add_font("SysMono", "I", str(mi if mi.exists() else mono_reg))
+                        doc.add_font("SysMono", "BI", str(mbi if mbi.exists() else (mb if mb.exists() else mono_reg)))
+                        mono_family = "SysMono"
+                    except Exception:
+                        mono_family = family
+
+                doc.set_font(family, size=10.5)
+                return doc, True, family, mono_family
+            except Exception:
+                doc = FPDF(format="A4")
+                doc.set_margins(18, 18, 18)
+                doc.set_auto_page_break(auto=True, margin=18)
+                doc.add_page()
+        doc.set_font("Helvetica", size=10.5)
+        return doc, False, "Helvetica", "Courier"
+
+    def _safe_multi_cell(doc: FPDF, line: str):
+        doc.set_x(doc.l_margin)
+        if not line:
+            doc.ln(4)
+            return
+        for chunk in (textwrap.wrap(line, width=180, break_long_words=True, replace_whitespace=False) or [line]):
+            doc.set_x(doc.l_margin)
+            try:
+                doc.multi_cell(0, 5.5, chunk, new_x="LMARGIN", new_y="NEXT", wrapmode="CHAR")
+            except TypeError:
+                doc.multi_cell(0, 5.5, chunk)
+
+    pdf, unicode_ok, body_fam, mono_fam = _new_fpdf()
+    safe_html = _bmp_safe(body_html)
+    safe_html = re.sub(r"<span[^>]*>(.*?)</span>", r"<i>\1</i>", safe_html, flags=re.DOTALL)
+    safe_html = re.sub(r"<h([56])>(.*?)</h\1>", r"<h4>\2</h4>", safe_html, flags=re.DOTALL)
     if not unicode_ok:
         safe_html = safe_html.encode("latin-1", "replace").decode("latin-1")
+
+    rendered = False
+    # Nivel 1: HTML estructurado con tag_styles Unicode (evita fuente Courier Latin-1 en <code>/<pre>)
     try:
-        pdf.write_html(safe_html)
+        if FontFace is not None:
+            tag_styles = {
+                "code": FontFace(family=mono_fam, size_pt=9.5),
+                "pre": FontFace(family=mono_fam, size_pt=9.0),
+                "h1": FontFace(family=body_fam, emphasis="B", size_pt=16),
+                "h2": FontFace(family=body_fam, emphasis="B", size_pt=13),
+                "h3": FontFace(family=body_fam, emphasis="B", size_pt=11.5),
+                "h4": FontFace(family=body_fam, emphasis="B", size_pt=10.5),
+                "blockquote": FontFace(family=body_fam, emphasis="I", size_pt=10),
+            }
+            pdf.write_html(safe_html, tag_styles=tag_styles)
+        else:
+            no_code_html = re.sub(r"</?(?:pre|code)[^>]*>", lambda m: "<p>" if m.group(0).startswith("<p") else ("</p>" if m.group(0).startswith("</p") else ""), safe_html)
+            pdf.write_html(no_code_html)
+        rendered = True
     except Exception:
-        pdf, unicode_ok = _new_fpdf()
-        txt = md_text if unicode_ok else md_text.encode("latin-1", "replace").decode("latin-1")
-        pdf.multi_cell(0, 6, txt)
+        rendered = False
+
+    # Nivel 2: Texto plano linea a linea con fuente Unicode
+    if not rendered:
+        try:
+            pdf, unicode_ok, _, _ = _new_fpdf(force_core=False)
+            txt = _bmp_safe(md_text)
+            if not unicode_ok:
+                txt = txt.encode("latin-1", "replace").decode("latin-1")
+            for ln in txt.splitlines():
+                _safe_multi_cell(pdf, ln)
+            rendered = True
+        except Exception:
+            rendered = False
+
+    # Nivel 3: Emergencia con fuente core Helvetica + latin-1
+    if not rendered:
+        pdf, _, _, _ = _new_fpdf(force_core=True)
+        txt = _sanitize_xml_text(md_text).encode("latin-1", "replace").decode("latin-1")
+        for ln in txt.splitlines():
+            _safe_multi_cell(pdf, ln)
 
     tmp_pdf = pdf_path.with_suffix(".tmp.pdf")
     try:
         pdf.output(str(tmp_pdf))
-        tmp_pdf.replace(pdf_path)
+        os.replace(tmp_pdf, pdf_path)
     finally:
         tmp_pdf.unlink(missing_ok=True)
 
 
 def export_pdf(md_text: str, pipe_dir: Path, pdf_path: Path):
-    html_path = pipe_dir / "doc.html"
-    body = md_to_html(md_text)
+    pdf_path = pdf_path.resolve()
+    html_path = (pipe_dir / "doc.html").resolve()
+    body = md_to_html(_sanitize_xml_text(md_text))
     doc = f"""<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -3362,7 +3523,7 @@ def export_pdf(md_text: str, pipe_dir: Path, pdf_path: Path):
   h1 {{ font-size: 18pt; color: #0f172a; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-top: 0; }}
   h2 {{ font-size: 13.5pt; color: #1e3a8a; margin-top: 22px; margin-bottom: 8px; page-break-after: avoid; }}
   h3 {{ font-size: 11.5pt; color: #334155; margin-top: 16px; margin-bottom: 6px; page-break-after: avoid; }}
-  h4 {{ font-size: 10.5pt; color: #475569; margin-top: 12px; margin-bottom: 4px; page-break-after: avoid; }}
+  h4, h5, h6 {{ font-size: 10.5pt; color: #475569; margin-top: 12px; margin-bottom: 4px; page-break-after: avoid; }}
   p {{ margin: 0 0 8px 0; text-align: justify; }}
   ul, ol {{ margin: 4px 0 10px 0; padding-left: 20px; }}
   li {{ margin-bottom: 4px; }}
@@ -3379,44 +3540,55 @@ def export_pdf(md_text: str, pipe_dir: Path, pdf_path: Path):
 <body>{body}</body>
 </html>"""
     html_path.write_text(doc, encoding="utf-8")
-    browser_err: Exception | None = None
+    browser_errors: list[str] = []
     tmp_pdf = pdf_path.with_suffix(".tmp.pdf")
-    profile_dir = pipe_dir / "browser_profile"
-    try:
-        browser = find_browser()
-        res = subprocess.run(
-            [
-                browser,
-                "--headless=new",
-                "--disable-gpu",
-                "--no-first-run",
-                "--disable-extensions",
-                f"--user-data-dir={profile_dir}",
-                "--no-pdf-header-footer",
-                f"--print-to-pdf={tmp_pdf}",
-                html_path.as_uri(),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        if res.returncode == 0 and tmp_pdf.exists() and tmp_pdf.stat().st_size > 200:
-            tmp_pdf.replace(pdf_path)
-            return
-        browser_err = RuntimeError(f"Error exportando PDF ({res.returncode}): {res.stderr.strip()}")
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
-        browser_err = exc
-    finally:
-        tmp_pdf.unlink(missing_ok=True)
-        shutil.rmtree(profile_dir, ignore_errors=True)
+    browsers = find_browsers()
+    if not browsers:
+        browser_errors.append("No se encontro Edge, Chrome ni Brave instalado.")
+
+    for browser in browsers:
+        for headless_flag in ("--headless=new", "--headless"):
+            profile_dir = Path(tempfile.mkdtemp(prefix="c2pdf_prof_"))
+            try:
+                tmp_pdf.unlink(missing_ok=True)
+                res = subprocess.run(
+                    [
+                        browser,
+                        headless_flag,
+                        "--disable-gpu",
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                        "--disable-extensions",
+                        "--disable-sync",
+                        "--disable-background-networking",
+                        f"--user-data-dir={profile_dir}",
+                        "--no-pdf-header-footer",
+                        f"--print-to-pdf={tmp_pdf}",
+                        html_path.as_uri(),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=120,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if res.returncode == 0 and tmp_pdf.exists() and tmp_pdf.stat().st_size > 200:
+                    os.replace(tmp_pdf, pdf_path)
+                    return
+                err_txt = (res.stderr or res.stdout or "").strip()
+                browser_errors.append(f"{Path(browser).name} ({headless_flag}, rc={res.returncode}): {err_txt[:180]}")
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                browser_errors.append(f"{Path(browser).name} ({headless_flag}): {exc}")
+            finally:
+                tmp_pdf.unlink(missing_ok=True)
+                shutil.rmtree(profile_dir, ignore_errors=True)
 
     try:
         _export_pdf_fpdf2(body, md_text, pdf_path)
-    except Exception:
-        if browser_err is not None:
-            raise browser_err
-        raise
+    except Exception as fpdf_err:
+        detail = " | ".join(browser_errors) if browser_errors else "sin navegador"
+        raise RuntimeError(f"Error exportando PDF ({detail}; fpdf2: {fpdf_err})") from fpdf_err
 
 
 def _add_inline_runs(paragraph, text: str):
@@ -3446,7 +3618,7 @@ def export_docx(md_text: str, docx_path: Path):
     from docx import Document
 
     doc = Document()
-    lines = md_text.splitlines()
+    lines = _sanitize_xml_text(md_text).splitlines()
     i = 0
     while i < len(lines):
         raw = lines[i]
@@ -3482,17 +3654,21 @@ def export_docx(md_text: str, docx_path: Path):
                     tbl_rows.append([c.strip() for c in row_txt.split("|")])
                 i += 1
             if tbl_rows:
-                cols = max(len(r) for r in tbl_rows)
-                table = doc.add_table(rows=len(tbl_rows), cols=cols)
-                table.style = "Table Grid"
-                for r_idx, row in enumerate(tbl_rows):
-                    for c_idx in range(cols):
-                        cell_txt = row[c_idx] if c_idx < len(row) else ""
-                        p = table.cell(r_idx, c_idx).paragraphs[0]
-                        _add_inline_runs(p, cell_txt)
-                        if r_idx == 0:
-                            for run in p.runs:
-                                run.bold = True
+                cols = max((len(r) for r in tbl_rows), default=0)
+                if cols > 0:
+                    table = doc.add_table(rows=len(tbl_rows), cols=cols)
+                    try:
+                        table.style = "Table Grid"
+                    except KeyError:
+                        pass
+                    for r_idx, row in enumerate(tbl_rows):
+                        for c_idx in range(cols):
+                            cell_txt = row[c_idx] if c_idx < len(row) else ""
+                            p = table.cell(r_idx, c_idx).paragraphs[0]
+                            _add_inline_runs(p, cell_txt)
+                            if r_idx == 0:
+                                for run in p.runs:
+                                    run.bold = True
             continue
 
         if re.match(r"^[-*]\s+", stripped):
@@ -3808,7 +3984,7 @@ def main():
                 console,
             )
             sys.exit(EXIT_NOT_FOUND)
-        md_content = md_src.read_text(encoding="utf-8")
+        md_content = md_src.read_text(encoding="utf-8", errors="replace")
         out_dir = Path(args.output_dir).expanduser().resolve() if args.output_dir else md_src.parent
         out_dir.mkdir(parents=True, exist_ok=True)
         temp_pipe = get_runtime_dir() / "render_tmp"
@@ -4446,6 +4622,8 @@ def main():
         if not args.no_cleanup:
             cleanup_intermediate(pipe_dir)
         elapsed = time.time() - t0
+        if not generated_pdfs and not generated_outputs:
+            raise RuntimeError("No se genero ningun archivo de salida.")
         if args.json_out:
             primary_file = generated_pdfs[0] if generated_pdfs else generated_outputs[0]
             emit_json(

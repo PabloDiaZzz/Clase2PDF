@@ -72,14 +72,27 @@ export function AddKeyModal({ open, onClose, onSave }: AddKeyModalProps) {
           La clave se cifra localmente en Windows (DPAPI) y nunca se guarda en texto plano.
         </p>
 
-        <button
-          type="button"
-          onClick={() => void openExternalUrl("https://aistudio.google.com/apikey")}
-          className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline dark:text-primary-dark"
-        >
-          Obtener clave gratuita en Google AI Studio
-          <ExternalLink className="h-3 w-3" aria-hidden="true" />
-        </button>
+        <div className="mt-3 rounded-md border border-border bg-surface p-3 dark:border-border-dark dark:bg-surface-dark">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-ink dark:text-ink-dark">
+              Cómo conseguir tu clave en 30 segundos:
+            </span>
+            <button
+              type="button"
+              onClick={() => void openExternalUrl("https://aistudio.google.com/apikey")}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline dark:text-primary-dark"
+            >
+              Abrir Google AI Studio
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </button>
+          </div>
+          <ol className="mt-2 list-decimal space-y-1 pl-4 text-xs leading-relaxed text-ink-muted dark:text-ink-muted-dark">
+            <li>Entra al enlace e inicia sesión con tu cuenta de Google.</li>
+            <li>Pulsa <strong className="font-medium text-ink dark:text-ink-dark">Create API key</strong> (arriba a la derecha).</li>
+            <li>Elige un proyecto (o crea uno nuevo si vas a añadir más claves).</li>
+            <li>Copia la clave (<code className="font-mono">AIza…</code>) y pégala abajo.</li>
+          </ol>
+        </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 flex flex-col gap-3">
           <div>

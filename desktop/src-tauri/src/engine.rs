@@ -1126,7 +1126,13 @@ pub async fn render_markdown(
             stderr_text.trim().to_string()
         });
     }
-    let val = serde_json::from_str::<Value>(stdout_text.trim())
+    let json_line = stdout_text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| l.starts_with('{'))
+        .unwrap_or_else(|| stdout_text.trim());
+    let val = serde_json::from_str::<Value>(json_line)
         .map_err(|e| format!("Respuesta JSON inválida: {e}"))?;
     let outputs = val
         .get("data")
