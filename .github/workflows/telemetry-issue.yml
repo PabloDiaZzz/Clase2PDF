@@ -8,73 +8,85 @@ concurrency:
   group: telemetry-issue-${{ github.event.issue.number }}
   cancel-in-progress: false
 
+permissions:
+  issues: read
+
 jobs:
   analyze-telemetry:
     if: >-
       github.event.issue.user.login == 'PabloDiaZzz' &&
       ((github.event.action == 'opened' && contains(github.event.issue.labels.*.name, 'telemetry')) ||
        (github.event.action == 'labeled' && github.event.label.name == 'telemetry'))
-    runs-on: [self-hosted, Windows, clase2pdf-local]
+    runs-on: [self-hosted, Linux, clase2pdf-vps]
     steps:
-      - name: Trigger local Antigravity conversation
-        shell: pwsh
+      - name: Check weekly quota and dispatch Remote Agent
+        shell: bash
         env:
           ISSUE_NUM: ${{ github.event.issue.number }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $repoDir = 'C:\Users\pablo\.gemini\antigravity\scratch\Clase2PDF'
-          $issueNum = [int]$env:ISSUE_NUM
-          Set-Location $repoDir
-
-          $agyExe = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
-          if (-not (Test-Path $agyExe)) {
-            Write-Host "Aborting: agy.exe not found at $agyExe"
+          set -euo pipefail
+          AGY="/home/runner/.local/bin/agy"
+          if [ ! -x "$AGY" ]; then
+            echo "Aborting: agy binary not found at $AGY"
             exit 0
-          }
+          fi
 
-          $usageRaw = & $agyExe usage --json 2>&1
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "Aborting: agy usage --json failed (exit $LASTEXITCODE): $usageRaw"
+          if ! USAGE_JSON=$("$AGY" usage --json 2>&1); then
+            echo "Aborting: agy usage --json failed: $USAGE_JSON"
             exit 0
-          }
+          fi
 
-          try {
-            $usageJson = $usageRaw | ConvertFrom-Json
-            $geminiGroup = $usageJson.command.data.groups | Where-Object { $_.name -eq 'Gemini Models' } | Select-Object -First 1
-            $weeklyBucket = $geminiGroup.buckets | Where-Object { $_.id -eq 'gemini-weekly' -or $_.window -eq 'weekly' } | Select-Object -First 1
-            if ($null -eq $weeklyBucket -or $null -eq $weeklyBucket.remaining_fraction) {
-              Write-Host "Aborting: weekly quota bucket not found in agy usage output."
-              exit 0
-            }
-            $remainingPct = [math]::Round([double]$weeklyBucket.remaining_fraction * 100, 1)
-            Write-Host "Gemini Models weekly quota remaining: $remainingPct%"
-            if ([double]$weeklyBucket.remaining_fraction -le 0.20) {
-              Write-Host "Aborting: weekly quota remaining ($remainingPct%) is <= 20%."
-              exit 0
-            }
-          } catch {
-            Write-Host "Aborting: failed to parse agy usage JSON: $_"
+          REM=$(printf '%s' "$USAGE_JSON" | jq -r '
+            .command.data.groups[]?
+            | select(.name == "Gemini Models")
+            | .buckets[]?
+            | select(.id == "gemini-weekly" or .window == "weekly")
+            | .remaining_fraction // empty' | head -n 1)
+
+          if [ -z "$REM" ]; then
+            echo "Aborting: weekly quota bucket not found in agy usage output."
             exit 0
-          }
+          fi
 
-          $prompt = @"
-          Analiza el issue de telemetria #$issueNum del repositorio PabloDiaZzz/Clase2PDF en "$repoDir".
+          PASS=$(awk -v r="$REM" 'BEGIN { print (r > 0.20) ? "1" : "0" }')
+          PCT=$(awk -v r="$REM" 'BEGIN { printf "%.1f", r * 100 }')
+          echo "Gemini Models weekly quota remaining: ${PCT}%"
 
-          1. Lee el issue completo con:
-             gh issue view $issueNum -R PabloDiaZzz/Clase2PDF
-          2. Revisa summary, phases_sec, session.log, last_error.log (si existe) y el comentario del usuario.
-          3. Si es una ejecucion sana sin errores ni cuellos de botella accionables, deja un comentario breve en el issue #$issueNum confirmandolo y termina sin abrir PR.
-          4. Si detectas un bug real o un cuello de botella claro:
-             - Actualiza main (git fetch origin main) y crea la rama fix/telemetry-$issueNum desde origin/main.
-             - Aplica un fix quirurgico en $repoDir siguiendo las reglas del proyecto.
-             - Verifica ejecutando una prueba/reproduccion concreta del fallo o cuello de botella, mas py_compile sobre pipeline.py, tools/build_manifest.py y npm --prefix desktop run build.
-             - Haz commit, push de fix/telemetry-$issueNum y abre un PR contra main indicando "Fixes #$issueNum", causa raiz y resultado exacto de las pruebas.
-             - SOLO si el fix queda confirmado y TODAS las comprobaciones pasan sin fallos:
-               * Haz merge del PR a main: gh pr merge --squash --delete-branch
-               * Cambia a main (git checkout main && git pull --ff-only origin main), incrementa la version patch x.x.(n+1) en pipeline.py, desktop/package.json, desktop/src-tauri/tauri.conf.json, desktop/src-tauri/Cargo.toml, desktop/src/components/layout/NavRail.tsx y ejecuta tools/build_manifest.py.
-               * Haz commit "chore(release): vx.x.(n+1)", crea tag vx.x.(n+1), push a origin main y origin vx.x.(n+1), y sincroniza feat (git checkout feat && git merge --ff-only main && git push origin feat && git checkout main).
-               * Comenta en el issue #$issueNum la causa raiz, el resumen del fix y la nueva version publicada vx.x.(n+1).
-             - Si no se puede confirmar el fallo o alguna prueba falla: deja el PR abierto sin hacer merge ni release, y comenta el estado en #$issueNum.
-          "@
+          if [ "$PASS" != "1" ]; then
+            echo "Aborting: weekly quota remaining (${PCT}%) is <= 20%."
+            exit 0
+          fi
 
-          & "C:\Users\pablo\.gemini\antigravity\bin\agentapi.bat" new-conversation --model=gemini-4-hydrogen-medium --title "Telemetry #$issueNum" $prompt
+          ISSUE_JSON=$(curl -fsSL \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/issues/${ISSUE_NUM}")
+
+          ISSUE_TITLE=$(printf '%s' "$ISSUE_JSON" | jq -r '.title // ""')
+          ISSUE_BODY=$(printf '%s' "$ISSUE_JSON" | jq -r '.body // ""')
+
+          PROMPT=$(cat <<EOF
+          Analiza el issue de telemetria #${ISSUE_NUM} del repositorio ${REPO}.
+
+          Titulo: ${ISSUE_TITLE}
+
+          Contenido del issue:
+          ${ISSUE_BODY}
+
+          Instrucciones:
+          1. Revisa summary, phases_sec, session.log, last_error.log (si existe) y el comentario del usuario.
+          2. Si es una ejecucion sana sin errores ni cuellos de botella accionables, deja un resumen breve en tu respuesta y termina SIN abrir PR.
+          3. Si detectas un bug real o un cuello de botella claro:
+             - Actualiza main (git fetch origin main) y crea la rama fix/telemetry-${ISSUE_NUM} desde origin/main.
+             - Aplica un fix quirurgico siguiendo las reglas del proyecto.
+             - Verifica ejecutando una prueba/reproduccion concreta del fallo o cuello de botella, ademas de:
+               * python3 -m py_compile pipeline.py tools/build_manifest.py
+               * npm --prefix desktop run build
+             - Haz commit, push de fix/telemetry-${ISSUE_NUM} y abre un PR contra main indicando "Fixes #${ISSUE_NUM}", causa raiz y resultado exacto de las pruebas.
+             - El merge y la publicacion de la nueva version patch los realizara automaticamente el workflow telemetry-pr-release.yml cuando pasen los checks del PR.
+          EOF
+          )
+
+          "$AGY" --remote-agent --project="Clase2PDF" -p --model gemini-4-hydrogen-medium --dangerously-skip-permissions "$PROMPT"
