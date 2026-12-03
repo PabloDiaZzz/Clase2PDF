@@ -642,6 +642,25 @@ pub async fn run_pipeline(
         }
     }
 
+    let run_meta = format!(
+        "ui_run_start mode={} audios={} docs={} base_notes={} formats={} chunk_min={} max_workers={} trim_silence={} no_decisions={} quality_judge={} disambiguate={} filter_filler={} extract_notices={} has_extra_instr={}",
+        config.mode,
+        config.audios.len(),
+        config.docs.len(),
+        config.base_notes.len(),
+        if config.formats.is_empty() { "pdf".to_string() } else { config.formats.join("+") },
+        config.chunk_minutes,
+        config.max_workers,
+        config.trim_silence,
+        config.no_decisions,
+        config.quality_judge,
+        config.disambiguate_terms,
+        config.filter_filler,
+        config.extract_notices,
+        config.extra_instructions.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false),
+    );
+    append_session_log_raw(&run_meta);
+
     let mut args: Vec<String> = Vec::new();
     if let Some(folder) = config.folder.as_ref().filter(|s| !s.trim().is_empty()) {
         args.push(folder.clone());
@@ -713,25 +732,6 @@ pub async fn run_pipeline(
         args.push("--extra-instructions".into());
         args.push(extra.to_string());
     }
-
-    let run_meta = format!(
-        "ui_run_start mode={} audios={} docs={} base_notes={} formats={} chunk_min={} max_workers={} trim_silence={} no_decisions={} quality_judge={} disambiguate={} filter_filler={} extract_notices={} has_extra_instr={}",
-        config.mode,
-        config.audios.len(),
-        config.docs.len(),
-        config.base_notes.len(),
-        if config.formats.is_empty() { "pdf".to_string() } else { config.formats.join("+") },
-        config.chunk_minutes,
-        config.max_workers,
-        config.trim_silence,
-        config.no_decisions,
-        config.quality_judge,
-        config.disambiguate_terms,
-        config.filter_filler,
-        config.extract_notices,
-        config.extra_instructions.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false),
-    );
-    append_session_log_raw(&run_meta);
 
     let mut cmd = build_engine_command(&app, &args)?;
     cmd.stdout(Stdio::piped())
@@ -1217,6 +1217,11 @@ pub async fn render_markdown(
     output_dir: String,
     formats: Vec<String>,
 ) -> Result<Vec<String>, String> {
+    append_session_log_raw(&format!(
+        "ui_render_md formats={}",
+        if formats.is_empty() { "pdf".to_string() } else { formats.join("+") }
+    ));
+
     let mut args = vec![
         "--render-md".into(),
         md_path,
@@ -1228,10 +1233,6 @@ pub async fn render_markdown(
         args.push("--formats".into());
         args.extend(formats);
     }
-    append_session_log_raw(&format!(
-        "ui_render_md formats={}",
-        if formats.is_empty() { "pdf".to_string() } else { formats.join("+") }
-    ));
 
     let mut cmd = build_engine_command(&app, &args)?;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
