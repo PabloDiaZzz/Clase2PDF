@@ -89,4 +89,4 @@ jobs:
           EOF
           )
 
-          "$AGY" --remote-agent --project="Clase2PDF" -p --model gemini-4-hydrogen-medium --dangerously-skip-permissions "$PROMPT"
+          "$AGY" --remote-agent --project="Clase2PDF" --model=gemini-4-hydrogen-medium --dangerously-skip-permissions -p="$PROMPT"
