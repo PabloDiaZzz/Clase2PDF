@@ -54,7 +54,7 @@ THEME = Theme(
 )
 console = Console(theme=THEME)
 
-APP_VERSION = "2.2.2"
+APP_VERSION = "2.2.3"
 
 
 def _load_genai():
@@ -79,12 +79,12 @@ CHUNK_SECONDS = 45 * 60       # 45 min por bloque (~90k tokens en Hydrogen, bajo
 OVERLAP_SECONDS = 15          # 15s solapamiento entre bloques
 
 FFMPEG_FILTER = (
+    "aformat=sample_rates=16000:channel_layouts=mono,"
     "highpass=f=85,lowpass=f=7800,"
     "afftdn=nr=20:nf=-30:tn=1,"
     "equalizer=f=300:t=q:w=1.0:g=-3,"
     "equalizer=f=2800:t=q:w=1.2:g=3,"
-    "dynaudnorm=f=150:g=15:p=0.9:m=10,"
-    "loudnorm=I=-16:TP=-1.5:LRA=11"
+    "dynaudnorm=f=150:g=15:p=0.9:m=10"
 )
 FFMPEG_SILENCE_TRIM = "silenceremove=stop_periods=-1:stop_duration=7:stop_threshold=-45dB:stop_silence=3"
 
@@ -702,6 +702,7 @@ class ClientPool:
         self.current_idx = 0
         self.exhausted_pairs: set[tuple[int, str]] = set()
         self.invalid_keys: set[int] = set()
+        self._cooldown_until: dict[str, float] = {}
 
     @property
     def size(self) -> int:
@@ -722,9 +723,20 @@ class ClientPool:
                     genai, types = _load_genai()
                     self._clients[i] = genai.Client(
                         api_key=key,
-                        http_options=types.HttpOptions(api_version="v1beta"),
+                        http_options=types.HttpOptions(api_version="v1beta", timeout=300_000),
                     )
             return self._clients[i]
+
+    def mark_model_busy(self, model: str, seconds: float = 120.0):
+        with self._lock:
+            self._cooldown_until[model] = max(
+                self._cooldown_until.get(model, 0.0),
+                time.monotonic() + seconds,
+            )
+
+    def is_model_cooled_down(self, model: str) -> bool:
+        with self._lock:
+            return time.monotonic() < self._cooldown_until.get(model, 0.0)
 
     def candidate_indices(self, model: str, preferred_idx: int | None = None) -> list[int]:
         with self._lock:
@@ -773,8 +785,11 @@ def _upload_local_file(client, path: Path, on_status=None):
     return call_with_retry(_do_upload, f"Subida ({path.name})", on_status=on_status)
 
 
-def wait_file_active(client: genai.Client, uploaded_file, on_status=None):
+def wait_file_active(client: genai.Client, uploaded_file, on_status=None, timeout_sec: float = 180.0):
+    deadline = time.monotonic() + timeout_sec
     while getattr(uploaded_file, "state", None) and uploaded_file.state.name == "PROCESSING":
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Tiempo agotado esperando procesamiento remoto de {uploaded_file.name}")
         time.sleep(2)
         uploaded_file = call_with_retry(
             lambda: client.files.get(name=uploaded_file.name),
@@ -919,11 +934,19 @@ def generate_with_fallback(
 ):
     """Prioriza mantener el mismo modelo rotando entre APIs; solo baja de modelo si todas agotan cuota."""
     last_exc = None
-    for m_idx, model in enumerate(models_chain):
+    ordered_models = list(models_chain)
+    if len(ordered_models) > 1:
+        ready = [m for m in ordered_models if not pool.is_model_cooled_down(m)]
+        busy = [m for m in ordered_models if pool.is_model_cooled_down(m)]
+        ordered_models = ready + busy
+
+    for m_idx, model in enumerate(ordered_models):
         if model.startswith("gemma-") and (file_paths or preuploaded):
             continue
         cfg = _config_for_model(config, model)
         candidates = pool.candidate_indices(model, preferred_idx=preferred_key_idx)
+        has_fallback_model = m_idx + 1 < len(ordered_models)
+        retry_delays = (3, 8) if has_fallback_model else RETRY_DELAYS
         for c_pos, key_idx in enumerate(candidates):
             client = pool.get_client(key_idx)
             uploaded_here: list = []
@@ -948,6 +971,7 @@ def generate_with_fallback(
                         config=cf,
                     ),
                     f"{label} [{model}]",
+                    delays=retry_delays,
                     on_status=on_status,
                     retry_rate_limit=(c_pos + 1 >= len(candidates)),
                 )
@@ -959,7 +983,11 @@ def generate_with_fallback(
                 kind = _classify_error(exc)
                 if kind == "fatal":
                     raise
-                if kind in ("model_not_found", "server_busy"):
+                if kind == "server_busy":
+                    if has_fallback_model:
+                        pool.mark_model_busy(model, 120.0)
+                    break
+                if kind == "model_not_found":
                     break
                 if kind == "auth_error":
                     pool.mark_invalid(key_idx)
@@ -981,7 +1009,7 @@ def generate_with_fallback(
                     except Exception:
                         pass
 
-        if m_idx + 1 < len(models_chain) and last_exc is not None:
+        if has_fallback_model and last_exc is not None:
             msg = "[warn]Cambiando de modelo...[/]"
             if on_status:
                 on_status(msg)
@@ -2198,6 +2226,7 @@ def probe_audio_stats(path: Path, low_prio: int = 0, in_dur: float | None = None
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=30,
             creationflags=low_prio,
         )
     except Exception:
@@ -2241,16 +2270,15 @@ def build_adaptive_filter(
 
     silence_part = f"{FFMPEG_SILENCE_TRIM}," if trim_silence else ""
     return (
+        f"aformat=sample_rates=16000:channel_layouts=mono,"
         f"highpass=f=85,lowpass=f=7800,"
         f"volume={pre_gain:.1f}dB,"
-        f"adeclick=t=2:w=30,"
         f"alimiter=limit=0.14:level=0:attack=0.5:release=25,"
         f"afftdn=nr={nr}:nf={nf:.0f}:tn=1,"
         f"equalizer=f=300:t=q:w=1.0:g=-3,"
         f"equalizer=f=2800:t=q:w=1.2:g=3,"
         f"{silence_part}"
-        f"dynaudnorm=f=200:g=21:p=0.9:m=10,"
-        f"loudnorm=I=-16:TP=-1.5:LRA=11"
+        f"dynaudnorm=f=200:g=21:p=0.9:m=10"
     )
 
 
@@ -2264,8 +2292,9 @@ def _run_ffmpeg_with_progress(
 ):
     cmd = [
         "ffmpeg", "-y", "-i", str(audio),
+        "-vn", "-ac", "1", "-ar", "16000",
         "-af", af_filter,
-        "-c:a", "libmp3lame", "-b:a", "128k",
+        "-c:a", "libmp3lame", "-b:a", "64k",
         "-progress", "pipe:1", "-nostats", "-loglevel", "error",
         str(clean_mp3),
     ]
@@ -2306,7 +2335,7 @@ def _run_ffmpeg_with_progress(
 
 def _file_fingerprint(path: Path, trim_silence: bool = True) -> str:
     st = path.stat()
-    raw = f"{path.name}|{st.st_size}|{int(st.st_mtime)}|trim={int(trim_silence)}".encode("utf-8")
+    raw = f"{path.name}|{st.st_size}|{int(st.st_mtime)}|v2|trim={int(trim_silence)}".encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:10]
 
 
@@ -2655,11 +2684,12 @@ def disambiguate_chunk_terms(
     total_len = max(1, len(text))
     replacements: list[tuple[int, int, str]] = []
 
-    for idx_s, (start_i, end_i, orig, cands) in enumerate(suspects[:5]):
+    def _eval_suspect(idx_s: int, item: tuple[int, int, str, list[str]]) -> tuple[int, int, str] | None:
+        start_i, end_i, orig, cands = item
         center_sec = (start_i / total_len) * dur
         clip_b64 = _extract_audio_snippet_b64(chunk_path, center_sec, window_sec=10.0)
         if not clip_b64:
-            continue
+            return None
         ctx_before = text[max(0, start_i - 160) : start_i].strip()
         ctx_after = text[end_i : min(total_len, end_i + 160)].strip()
         options: dict[str, str] = {
@@ -2695,9 +2725,21 @@ def disambiguate_chunk_terms(
             if choice and choice.startswith("opt_") and conf >= 0.72:
                 opt_i = int(choice.split("_", 1)[1])
                 if 0 <= opt_i < len(cands):
-                    replacements.append((start_i, end_i, cands[opt_i]))
+                    return (start_i, end_i, cands[opt_i])
         except Exception:
-            continue
+            return None
+        return None
+
+    targets = suspects[:5]
+    if len(targets) > 1:
+        with ThreadPoolExecutor(max_workers=min(3, len(targets))) as d_pool:
+            for res in d_pool.map(lambda pair: _eval_suspect(pair[0], pair[1]), enumerate(targets)):
+                if res is not None:
+                    replacements.append(res)
+    elif targets:
+        res = _eval_suspect(0, targets[0])
+        if res is not None:
+            replacements.append(res)
 
     if not replacements:
         return text, 0
@@ -2993,8 +3035,8 @@ def transcribe_chunks(
         finally:
             _delete_remote(up_item)
 
-    if len(pending) > 1 and pool.size > 1:
-        n_workers = min(pool.size, len(pending), MAX_CONCURRENT_API_WORKERS)
+    if len(pending) > 1 and MAX_CONCURRENT_API_WORKERS > 1:
+        n_workers = min(max(2, pool.size), len(pending), MAX_CONCURRENT_API_WORKERS)
         with ThreadPoolExecutor(max_workers=n_workers) as tx_pool:
             futs = {
                 tx_pool.submit(_run_pending_chunk, i, chunk, force_anti_loop, seq % pool.size): i
@@ -3570,7 +3612,7 @@ def export_pdf(md_text: str, pipe_dir: Path, pdf_path: Path):
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    timeout=120,
+                    timeout=35,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 if res.returncode == 0 and tmp_pdf.exists() and tmp_pdf.stat().st_size > 200:

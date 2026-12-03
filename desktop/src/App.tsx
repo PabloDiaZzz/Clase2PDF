@@ -38,7 +38,7 @@ const DEFAULT_OPTIONS: StudioOptions = {
   extraInstructions: "",
   model: "",
   maxWorkers: 3,
-  chunkMinutes: 20,
+  chunkMinutes: 30,
   noDecisions: false,
   triageThreshold: 0.45,
   noCleanup: false,
