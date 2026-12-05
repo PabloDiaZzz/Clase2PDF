@@ -21,6 +21,29 @@ export function scrubSensitiveText(text: string): string {
     .replace(/[A-Za-z]:\\Users\\[^\\\s"']+/gi, "C:\\Users\\<user>");
 }
 
+const ENV_ERROR_CODES = new Set([
+  "CANCELLED",
+  "API_KEY_INVALID",
+  "NO_API_KEYS",
+  "NETWORK_ERROR",
+  "QUOTA_EXCEEDED",
+]);
+
+const ENV_ERROR_PATTERNS = [
+  /\b(ConnectionError|ConnectTimeout|ReadTimeout|SSLError|NameResolutionError|RemoteDisconnected|ConnectionResetError|BrokenPipeError)\b/i,
+  /\b(getaddrinfo failed|Failed to establish a new connection|Network is unreachable|Name or service not known|Temporary failure in name resolution|timed out|ERR_INTERNET_DISCONNECTED|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT)\b/i,
+  /\b(API_KEY_INVALID|API key not valid|invalid_api_key|RESOURCE_EXHAUSTED|quota exceeded|sin claves API|No space left on device|ENOSPC|WinError 5|PermissionError|cancelado por el usuario)\b/i,
+];
+
+/** Returns true when a failure is caused by the user's network, API key/quota, disk, or manual cancellation. */
+export function isEnvironmentError(errorCode?: string | null, text?: string): boolean {
+  if (errorCode && ENV_ERROR_CODES.has(errorCode)) {
+    return true;
+  }
+  const haystack = String(text || "");
+  return ENV_ERROR_PATTERNS.some((re) => re.test(haystack));
+}
+
 export async function sendAnonymousTelemetry(payload: TelemetryPayload): Promise<TelemetryResponse> {
   const safeBody = {
     app: "Clase2PDF",

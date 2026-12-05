@@ -154,19 +154,19 @@ export function ErrorLogView({
           <div className="flex items-center gap-2">
             <BarChart3 className="h-4 w-4 text-primary dark:text-primary-dark" aria-hidden="true" />
             <span className="text-xs font-semibold text-ink dark:text-ink-dark">
-              Enviar estadísticas anónimas de esta sesión
+              Reportar fallo o resultado inesperado
             </span>
             <InfoTip
-              label="Estadísticas anónimas"
+              label="Reportar fallo"
               align="left"
-              what="Envía tiempos de cada fase, modelos, número de bloques/APIs y trazas de error sin nombres de archivos, apuntes, rutas de usuario ni claves API."
-              when="Úsalo si algo tardó mucho o falló para ayudarnos a optimizar y corregir errores en la siguiente versión."
+              what="Los errores técnicos se envían automáticamente. Usa este botón cuando la ejecución termine sin error pero el resultado no sea el esperado (sin nombres de archivos, apuntes, rutas de usuario ni claves API)."
+              when="Describe qué ocurrió (ej. faltó un audio, mezcló asignaturas o salió en otro modo) y pulsa Reportar fallo."
             />
           </div>
           {sentId !== null ? (
             <span className="inline-flex items-center gap-1 text-xs font-medium text-success">
               <Check className="h-3.5 w-3.5" aria-hidden="true" />
-              Enviado correctamente{sentId > 0 ? ` (#${sentId})` : ""}
+              Fallo reportado{sentId > 0 ? ` (#${sentId})` : ""}
             </span>
           ) : null}
         </div>
@@ -176,7 +176,7 @@ export function ErrorLogView({
             type="text"
             value={userNote}
             onChange={(e) => setUserNote(e.target.value)}
-            placeholder="Comentario opcional (ej.: 'con 2 audios de 40 min tardó mucho en transcribir')…"
+            placeholder="Describe qué no salió como esperabas (ej.: 'no transcribió el audio nuevo')…"
             className="flex-1 rounded-md border border-border bg-surface px-3 py-1.5 text-xs text-ink placeholder:text-ink-muted/70 dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark dark:placeholder:text-ink-muted-dark/70"
           />
           <button
@@ -186,7 +186,7 @@ export function ErrorLogView({
             className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md bg-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-45 dark:bg-primary-dark"
           >
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
-            {sending ? "Enviando…" : "Enviar estadísticas anónimas"}
+            {sending ? "Enviando…" : "Reportar fallo"}
           </button>
         </div>
 

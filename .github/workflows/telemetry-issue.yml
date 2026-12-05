@@ -101,6 +101,17 @@ jobs:
 
           ISSUE_TITLE=$(printf '%s' "$ISSUE_JSON" | jq -r '.title // ""' | tr -cd '\11\12\40-\176\200-\377' | head -c 300)
           ISSUE_BODY=$(printf '%s' "$ISSUE_JSON" | jq -r '.body // ""' | tr -cd '\11\12\40-\176\200-\377' | head -c 24000)
+
+          HAS_USER_NOTE="0"
+          if printf '%s' "$ISSUE_BODY" | grep -Eq '\*\*Nota del usuario:\*\*'; then
+            HAS_USER_NOTE="1"
+          fi
+          ENV_ERR_RE='("errorCode":[[:space:]]*"(CANCELLED|API_KEY_INVALID|NO_API_KEYS|NETWORK_ERROR|QUOTA_EXCEEDED)"|ConnectionError|ConnectTimeout|ReadTimeout|SSLError|NameResolutionError|RemoteDisconnected|ConnectionResetError|getaddrinfo failed|Failed to establish a new connection|Network is unreachable|Name or service not known|Temporary failure in name resolution|ERR_INTERNET_DISCONNECTED|API_KEY_INVALID|API key not valid|invalid_api_key|RESOURCE_EXHAUSTED|quota exceeded|sin claves API|No space left on device|ENOSPC|WinError 5|PermissionError|cancelado por el usuario)'
+          if [ "$HAS_USER_NOTE" = "0" ] && printf '%s\n%s' "$ISSUE_TITLE" "$ISSUE_BODY" | grep -Eiq "$ENV_ERR_RE"; then
+            echo "Aborting: environment/user-machine error (network, API key/quota, disk, or cancellation) without manual user report."
+            exit 0
+          fi
+
           DELIM=$(openssl rand -hex 12)
 
           PROMPT=$(cat <<EOF

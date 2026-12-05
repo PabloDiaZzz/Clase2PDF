@@ -1,8 +1,6 @@
 import {
   Activity,
-  BarChart3,
   BookOpen,
-  Check,
   FileWarning,
   FolderOpen,
   History,
@@ -11,7 +9,6 @@ import {
   RefreshCw,
   Sun,
 } from "lucide-react";
-import { useState } from "react";
 import { cn } from "@/lib/cn";
 import type { AppView } from "@/types/pipeline.types";
 
@@ -27,7 +24,6 @@ interface NavRailProps {
   checkingUpdate: boolean;
   updateCheckMessage: string | null;
   onCheckUpdate: () => void;
-  onSendTelemetry: () => Promise<void>;
 }
 
 export function NavRail({
@@ -42,26 +38,7 @@ export function NavRail({
   checkingUpdate,
   updateCheckMessage,
   onCheckUpdate,
-  onSendTelemetry,
 }: NavRailProps) {
-  const [sendingStats, setSendingStats] = useState(false);
-  const [statsFeedback, setStatsFeedback] = useState<"ok" | "err" | null>(null);
-
-  const handleSendStats = async () => {
-    if (sendingStats) return;
-    setSendingStats(true);
-    setStatsFeedback(null);
-    try {
-      await onSendTelemetry();
-      setStatsFeedback("ok");
-      window.setTimeout(() => setStatsFeedback(null), 3500);
-    } catch {
-      setStatsFeedback("err");
-      window.setTimeout(() => setStatsFeedback(null), 3500);
-    } finally {
-      setSendingStats(false);
-    }
-  };
   const navItems: Array<{
     id: AppView;
     label: string;
@@ -144,30 +121,6 @@ export function NavRail({
           <RefreshCw className={cn("h-4 w-4 shrink-0", checkingUpdate && "animate-spin")} aria-hidden="true" />
           <span className="hidden truncate md:inline">
             {updateCheckMessage || (checkingUpdate ? "Comprobando…" : "Buscar actualizaciones")}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => void handleSendStats()}
-          disabled={sendingStats}
-          className="flex items-center justify-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium text-ink-muted transition-colors hover:bg-surface hover:text-ink disabled:opacity-60 md:justify-start dark:text-ink-muted-dark dark:hover:bg-surface-dark dark:hover:text-ink-dark"
-          title="Enviar estadísticas y log anónimo de esta sesión"
-          aria-label="Enviar estadísticas anónimas"
-        >
-          {statsFeedback === "ok" ? (
-            <Check className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
-          ) : (
-            <BarChart3 className="h-4 w-4 shrink-0" aria-hidden="true" />
-          )}
-          <span className={cn("hidden truncate md:inline", statsFeedback === "err" && "text-danger")}>
-            {sendingStats
-              ? "Enviando…"
-              : statsFeedback === "ok"
-                ? "Enviado ✓"
-                : statsFeedback === "err"
-                  ? "Error al enviar"
-                  : "Enviar estadísticas"}
           </span>
         </button>
 

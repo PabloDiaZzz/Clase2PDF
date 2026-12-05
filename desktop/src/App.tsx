@@ -23,7 +23,7 @@ import { useUpdater } from "@/hooks/useUpdater";
 import { useWorkspaceFiles } from "@/hooks/useWorkspaceFiles";
 import { basename } from "@/lib/format";
 import { readErrorLog, readSessionLog } from "@/services/engine.api";
-import { sendAnonymousTelemetry } from "@/services/telemetry.api";
+import { isEnvironmentError, sendAnonymousTelemetry } from "@/services/telemetry.api";
 import type { AppView, PipelineRunConfig } from "@/types/pipeline.types";
 import pkgJson from "../package.json";
 
@@ -74,6 +74,7 @@ export function App() {
     apiKeys.keys.length,
   );
   const lastSavedResultRef = useRef<string | null>(null);
+  const autoReportedErrorRef = useRef(false);
 
   const updateOptions = useCallback((patch: Partial<StudioOptions>) => {
     setOptions((prev) => ({ ...prev, ...patch }));
@@ -153,8 +154,40 @@ export function App() {
     });
   }, [pipeline.error?.code, pipeline.result?.telemetry, pipeline.status]);
 
-  // Refresh error/session logs and save completed runs to history.
+  // Refresh error/session logs, auto-report non-environment errors, and save completed runs to history.
   useEffect(() => {
+    if (pipeline.status === "running" || pipeline.status === "idle") {
+      autoReportedErrorRef.current = false;
+    }
+    if (pipeline.status === "error" && !autoReportedErrorRef.current) {
+      autoReportedErrorRef.current = true;
+      void (async () => {
+        try {
+          const [errLog, sessLog] = await Promise.all([readErrorLog(), readSessionLog()]);
+          const combined = [
+            sessLog.content.trim(),
+            errLog.exists && errLog.content.trim() ? `\n--- last_error.log ---\n${errLog.content.trim()}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n");
+          const errText = `${pipeline.error?.message ?? ""}\n${errLog.content ?? ""}`;
+          if (!isEnvironmentError(pipeline.error?.code, errText)) {
+            await sendAnonymousTelemetry({
+              version: pkgJson.version,
+              hasError: true,
+              summary: {
+                status: pipeline.status,
+                errorCode: pipeline.error?.code ?? null,
+                autoReported: true,
+              },
+              sessionLog: combined,
+            });
+          }
+        } catch {
+          // Best-effort silent auto-report; never block error UI.
+        }
+      })();
+    }
     if (pipeline.status === "done" || pipeline.status === "error") {
       void errorLog.refresh();
     }
@@ -232,7 +265,6 @@ export function App() {
           checkingUpdate={updater.checking}
           updateCheckMessage={updater.checkMessage}
           onCheckUpdate={() => void updater.checkNow()}
-          onSendTelemetry={handleSendTelemetry}
         />
 
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
