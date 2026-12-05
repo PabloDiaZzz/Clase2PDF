@@ -359,7 +359,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", default=None, metavar="DIR", help="Carpeta destino para los PDFs y Markdown generados")
     parser.add_argument("--audios", nargs="+", default=None, metavar="FILE", help="Lista explicita de archivos de audio a procesar")
     parser.add_argument("--docs", nargs="+", default=None, metavar="FILE", help="Lista explicita de documentos de contexto (.pdf/.docx)")
+    parser.add_argument("--no-docs", action="store_true", help="Desactiva la autodeteccion de documentos de contexto en la carpeta")
     parser.add_argument("--base-notes", nargs="+", default=None, metavar="FILE", help="Lista explicita de PDFs de apuntes base")
+    parser.add_argument("--no-base-notes", action="store_true", help="Desactiva la autodeteccion de PDFs de apuntes base en la carpeta")
     parser.add_argument(
         "--model",
         default=None,
@@ -4389,7 +4391,9 @@ def main():
             key=natural_key,
         )
 
-    if args.base_notes is not None:
+    if args.no_base_notes:
+        base_notes = []
+    elif args.base_notes is not None:
         base_notes = _resolve_explicit_files(args.base_notes, "base-notes")
     else:
         base_notes = sorted(
@@ -4397,7 +4401,9 @@ def main():
             key=natural_key,
         )
 
-    if args.docs is not None:
+    if args.no_docs:
+        docs = []
+    elif args.docs is not None:
         docs = _resolve_explicit_files(args.docs, "docs")
     else:
         docs = sorted(

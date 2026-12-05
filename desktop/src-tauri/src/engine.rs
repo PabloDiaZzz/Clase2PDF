@@ -662,8 +662,22 @@ pub async fn run_pipeline(
     append_session_log_raw(&run_meta);
 
     let mut args: Vec<String> = Vec::new();
-    if let Some(folder) = config.folder.as_ref().filter(|s| !s.trim().is_empty()) {
-        args.push(folder.clone());
+    let effective_folder = config
+        .folder
+        .as_ref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            config.audios.first().and_then(|first| {
+                Path::new(first)
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(|p| p.to_string_lossy().into_owned())
+            })
+        });
+    if let Some(folder) = effective_folder {
+        args.push(folder);
     }
     args.push("--mode".into());
     args.push(config.mode);
@@ -681,10 +695,14 @@ pub async fn run_pipeline(
     if !config.docs.is_empty() {
         args.push("--docs".into());
         args.extend(config.docs);
+    } else {
+        args.push("--no-docs".into());
     }
     if !config.base_notes.is_empty() {
         args.push("--base-notes".into());
         args.extend(config.base_notes);
+    } else {
+        args.push("--no-base-notes".into());
     }
     if config.keep_md {
         args.push("--keep-md".into());
