@@ -54,7 +54,7 @@ THEME = Theme(
 )
 console = Console(theme=THEME)
 
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.5.1"
 
 
 def _load_genai():

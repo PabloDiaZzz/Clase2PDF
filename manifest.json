@@ -1,6 +1,6 @@
 {
-  "version": "2.5.0",
-  "pipeline_sha256": "b893102545d947eab641d8d4be2deb719943893c84f869e25cc0a3e6a55ef3fb",
+  "version": "2.5.1",
+  "pipeline_sha256": "9ac5ff4e02f593f9bef4f5a9dc5bd71649c66e7ebd2718b6ac8c0d5e1b41f2be",
   "bat_sha256": "75c8a43caad3b08aa4864b3f415ac10577fa5db1c92e48b0c7c8127e990fd3ed",
   "req_hash": "c4fae9df569d1d50",
   "requirements": [
