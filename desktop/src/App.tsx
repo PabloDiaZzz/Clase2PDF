@@ -14,7 +14,6 @@ import { DropZone, type StudioLayoutMode } from "@/components/studio/DropZone";
 import { FileGroupCanvas } from "@/components/studio/FileGroupCanvas";
 import { FileTableView } from "@/components/studio/FileTableView";
 import { QueuePanel } from "@/components/studio/QueuePanel";
-import { StudioStepper } from "@/components/studio/StudioStepper";
 import { ToastStack } from "@/components/ui/ToastStack";
 import { useApiKeys } from "@/hooks/useApiKeys";
 import { useAudioEstimate } from "@/hooks/useAudioEstimate";
@@ -330,14 +329,6 @@ export function App() {
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
                 <div className="flex-1 p-5 lg:min-h-0 lg:overflow-y-auto">
                   <div className="mx-auto flex max-w-3xl flex-col gap-4">
-                    <StudioStepper
-                      audioCount={workspace.audios.length}
-                      docCount={workspace.docs.length + workspace.baseNotes.length}
-                      hasKeys={apiKeys.keys.length > 0}
-                      isRunning={pipeline.status === "running"}
-                      onGoToKeys={() => setActiveView("keys")}
-                    />
-
                     <DropZone
                       hasFiles={workspace.files.length > 0}
                       folder={workspace.folder}

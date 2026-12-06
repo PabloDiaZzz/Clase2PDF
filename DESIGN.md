@@ -101,7 +101,7 @@ Clase2PDF convierte grabaciones largas de clase y documentos de apoyo en apuntes
 ## Layout
 
 - **Rail izquierdo fijo (`208px` en escritorio, `64px` compacto):** Marca `Clase2PDF`, 5 vistas (`Estudio`, `Progreso`, `Historial`, `Claves API`, `Registro`), comprobación manual de actualizaciones, selector de tema y versión.
-- **Estudio (flujo guiado 1. Archivos → 2. Ajustes → 3. Procesar):**
+- **Estudio (dos columnas: archivos + inspector de ajustes):**
   - Overlay a pantalla completa al arrastrar archivos o carpetas sobre la ventana (`DropOverlay`), ordenación natural automática, duración individual por audio (`ffprobe`), aviso de audio faltante, cola de lotes y reordenación manual por arrastre o teclado.
   - **Inspector derecho (`320px`):** Selector `Apuntes` / `Transcripción`, carpeta destino, formatos (`PDF`, `Word .docx`, `Obsidian`, `Notion`), presets rápidos (`Rápido`, `Equilibrado`, `Máximo`) y acordeón `Modo experto` plegable.
   - **Pie fijo de acción:** Resumen del lote + CTA `Procesar clase` con atajo `Ctrl+Enter`.
