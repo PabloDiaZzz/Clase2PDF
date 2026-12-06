@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -205,6 +206,148 @@ fn resolve_engine_program(app: &AppHandle) -> Result<(PathBuf, Vec<String>), Str
     Err("No se encontró el motor clase2pdf-engine.exe ni el entorno local de pipeline.py.".to_string())
 }
 
+const FFMPEG_BUNDLE_TAG: &str = "btbn-latest-v1";
+const FFMPEG_ZIP_URL: &str =
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip";
+
+static FFMPEG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn local_ffmpeg_bin_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_local_data_dir().ok().map(|d| d.join("bin"))
+}
+
+fn has_valid_ffmpeg(dir: &Path) -> bool {
+    if !dir.join("ffmpeg.exe").is_file() || !dir.join("ffprobe.exe").is_file() {
+        return false;
+    }
+    let ver_path = dir.join("ffmpeg.version");
+    std::fs::read_to_string(ver_path)
+        .map(|v| v.trim() == FFMPEG_BUNDLE_TAG)
+        .unwrap_or(false)
+}
+
+fn has_bundled_ffmpeg(app: &AppHandle) -> bool {
+    if let Ok(res_dir) = app.path().resource_dir() {
+        for dir in [res_dir.join("resources").join("bin"), res_dir.join("bin")] {
+            if dir.join("ffmpeg.exe").is_file() && dir.join("ffprobe.exe").is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub async fn ensure_ffmpeg_ready(app: &AppHandle) -> Result<PathBuf, String> {
+    let local_bin = local_ffmpeg_bin_dir(app)
+        .ok_or_else(|| "No se pudo resolver el directorio local de datos para FFmpeg.".to_string())?;
+    if has_valid_ffmpeg(&local_bin) {
+        return Ok(local_bin);
+    }
+
+    let lock = FFMPEG_LOCK.get_or_init(|| Mutex::new(()));
+    let _guard = lock.lock().await;
+    if has_valid_ffmpeg(&local_bin) {
+        return Ok(local_bin);
+    }
+
+    std::fs::create_dir_all(&local_bin)
+        .map_err(|e| format!("Error creando carpeta bin local para FFmpeg: {e}"))?;
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|e| format!("Error inicializando cliente HTTP para FFmpeg: {e}"))?;
+
+    let download_res: Result<(), String> = async {
+        let resp = client
+            .get(FFMPEG_ZIP_URL)
+            .send()
+            .await
+            .map_err(|e| format!("Error descargando FFmpeg: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Error HTTP {} descargando FFmpeg.", resp.status()));
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Error leyendo descarga de FFmpeg: {e}"))?;
+
+        let tmp_root = std::env::temp_dir().join(format!("clase2pdf_ffmpeg_{}", std::process::id()));
+        let zip_path = tmp_root.with_extension("zip");
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        let _ = std::fs::remove_file(&zip_path);
+        std::fs::write(&zip_path, &bytes)
+            .map_err(|e| format!("Error guardando zip temporal de FFmpeg: {e}"))?;
+
+        let ps_cmd = format!(
+            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force; \
+             $ff = Get-ChildItem -Path '{}' -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1; \
+             $fp = Get-ChildItem -Path '{}' -Recurse -Filter 'ffprobe.exe' | Select-Object -First 1; \
+             if (-not $ff -or -not $fp) {{ throw 'ffmpeg.exe o ffprobe.exe no encontrados en el archivo' }}; \
+             Copy-Item -LiteralPath $ff.FullName -Destination '{}' -Force; \
+             Copy-Item -LiteralPath $fp.FullName -Destination '{}' -Force",
+            zip_path.display(),
+            tmp_root.display(),
+            tmp_root.display(),
+            tmp_root.display(),
+            local_bin.join("ffmpeg.exe.tmp").display(),
+            local_bin.join("ffprobe.exe.tmp").display(),
+        );
+
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_cmd]);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd
+            .output()
+            .await
+            .map_err(|e| format!("Error ejecutando PowerShell para extraer FFmpeg: {e}"))?;
+
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        let _ = std::fs::remove_file(&zip_path);
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(format!("Error extrayendo FFmpeg: {stderr}"));
+        }
+
+        std::fs::rename(local_bin.join("ffmpeg.exe.tmp"), local_bin.join("ffmpeg.exe"))
+            .map_err(|e| format!("Error instalando ffmpeg.exe: {e}"))?;
+        std::fs::rename(local_bin.join("ffprobe.exe.tmp"), local_bin.join("ffprobe.exe"))
+            .map_err(|e| format!("Error instalando ffprobe.exe: {e}"))?;
+        std::fs::write(local_bin.join("ffmpeg.version"), FFMPEG_BUNDLE_TAG)
+            .map_err(|e| format!("Error guardando versión de FFmpeg: {e}"))?;
+        Ok(())
+    }
+    .await;
+
+    match download_res {
+        Ok(()) => {
+            append_session_log_raw(&format!("ffmpeg_ready tag={FFMPEG_BUNDLE_TAG}"));
+            Ok(local_bin)
+        }
+        Err(err) => {
+            if has_bundled_ffmpeg(app) {
+                append_session_log_raw(&format!("ffmpeg_download_fallback reason={err}"));
+                Ok(local_bin)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+pub fn spawn_ffmpeg_prefetch(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = ensure_ffmpeg_ready(&app).await {
+            append_session_log_raw(&format!("ffmpeg_prefetch_err={err}"));
+        }
+    });
+}
+
 fn build_engine_command(app: &AppHandle, extra_args: &[String]) -> Result<Command, String> {
     let (program, mut base_args) = resolve_engine_program(app)?;
     base_args.extend(extra_args.iter().cloned());
@@ -214,25 +357,30 @@ fn build_engine_command(app: &AppHandle, extra_args: &[String]) -> Result<Comman
     cmd.env("PYTHONIOENCODING", "utf-8");
     cmd.env("PYTHONUNBUFFERED", "1");
 
+    let mut path_parts: Vec<PathBuf> = Vec::new();
+    if let Some(local_bin) = local_ffmpeg_bin_dir(app) {
+        if local_bin.join("ffmpeg.exe").is_file() {
+            path_parts.push(local_bin);
+        }
+    }
     if let Ok(res_dir) = app.path().resource_dir() {
         let bin_dir = res_dir.join("resources").join("bin");
         let alt_bin_dir = res_dir.join("bin");
-        let mut path_parts: Vec<PathBuf> = Vec::new();
         if bin_dir.exists() {
             path_parts.push(bin_dir);
         }
         if alt_bin_dir.exists() {
             path_parts.push(alt_bin_dir);
         }
-        if !path_parts.is_empty() {
-            let current_path = std::env::var_os("PATH").unwrap_or_default();
-            let mut joined = std::env::join_paths(path_parts).unwrap_or_default();
-            if !current_path.is_empty() {
-                joined.push(";");
-                joined.push(current_path);
-            }
-            cmd.env("PATH", joined);
+    }
+    if !path_parts.is_empty() {
+        let current_path = std::env::var_os("PATH").unwrap_or_default();
+        let mut joined = std::env::join_paths(path_parts).unwrap_or_default();
+        if !current_path.is_empty() {
+            joined.push(";");
+            joined.push(current_path);
         }
+        cmd.env("PATH", joined);
     }
 
     #[cfg(windows)]
@@ -751,6 +899,21 @@ pub async fn run_pipeline(
         args.push(extra.to_string());
     }
 
+    if let Some(local_bin) = local_ffmpeg_bin_dir(&app) {
+        if !has_valid_ffmpeg(&local_bin) {
+            let _ = app.emit(
+                "pipeline-event",
+                serde_json::json!({
+                    "event": "progress",
+                    "description": "Descargando FFmpeg (solo la primera vez o actualización)...",
+                    "completed": 0,
+                    "total": 1
+                }),
+            );
+        }
+    }
+    ensure_ffmpeg_ready(&app).await?;
+
     let mut cmd = build_engine_command(&app, &args)?;
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1063,6 +1226,12 @@ pub async fn append_session_log(line: String) -> Result<(), String> {
 }
 
 fn resolve_ffprobe_path(app: &AppHandle) -> PathBuf {
+    if let Some(local_bin) = local_ffmpeg_bin_dir(app) {
+        let candidate = local_bin.join("ffprobe.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
     if let Ok(res_dir) = app.path().resource_dir() {
         for candidate in [
             res_dir.join("resources").join("bin").join("ffprobe.exe"),

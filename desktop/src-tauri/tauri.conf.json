@@ -39,9 +39,6 @@
     "externalBin": [
       "binaries/clase2pdf-engine"
     ],
-    "resources": [
-      "resources/bin/*"
-    ],
     "windows": {
       "nsis": {
         "installMode": "currentUser",

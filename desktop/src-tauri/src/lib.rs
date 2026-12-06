@@ -11,9 +11,10 @@ use engine::{
 pub fn run() {
     tauri::Builder::default()
         .manage(ActiveProcess::default())
-        .setup(|_| {
+        .setup(|app| {
             engine::reset_session_logs_on_startup();
             std::thread::spawn(engine::cleanup_legacy_appdata);
+            engine::spawn_ffmpeg_prefetch(app.handle().clone());
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init())
