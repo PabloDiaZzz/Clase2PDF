@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   isTauriRuntime,
   pickFiles,
@@ -13,23 +13,40 @@ import type { DroppedFile, FileKind } from "@/types/pipeline.types";
 
 const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-export function useWorkspaceFiles() {
+export function useWorkspaceFiles(
+  onNotice?: (message: string, tone?: "info" | "warning") => void,
+) {
   const [folder, setFolder] = useState<string | null>(null);
   const [files, setFiles] = useState<DroppedFile[]>([]);
   const [scanning, setScanning] = useState<boolean>(false);
+  const [isDragging, setIsDragging] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string | null>(null);
 
+  const onNoticeRef = useRef(onNotice);
+  onNoticeRef.current = onNotice;
+
   const mergeScanned = useCallback((incoming: DroppedFile[]) => {
+    let skipped = 0;
     setFiles((prev) => {
       const byPath = new Map(prev.map((f) => [f.path, f]));
       const sortedIncoming = [...incoming].sort((a, b) => naturalCollator.compare(a.name, b.name));
       for (const item of sortedIncoming) {
         if (!byPath.has(item.path)) {
           byPath.set(item.path, item);
+        } else {
+          skipped += 1;
         }
       }
       return Array.from(byPath.values());
     });
+    if (skipped > 0) {
+      onNoticeRef.current?.(
+        skipped === 1
+          ? "1 archivo ya estaba en el lote (duplicado omitido)."
+          : `${skipped} archivos ya estaban en el lote (duplicados omitidos).`,
+        "warning",
+      );
+    }
   }, []);
 
   const ingestPaths = useCallback(
@@ -56,9 +73,12 @@ export function useWorkspaceFiles() {
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    void subscribeFileDrop((paths) => {
-      void ingestPaths(paths);
-    }).then((fn) => {
+    void subscribeFileDrop(
+      (paths) => {
+        void ingestPaths(paths);
+      },
+      setIsDragging,
+    ).then((fn) => {
       unlisten = fn;
     });
     return () => {
@@ -156,6 +176,21 @@ export function useWorkspaceFiles() {
     });
   }, []);
 
+  const reorderAudio = useCallback((fromPath: string, toPath: string) => {
+    if (fromPath === toPath) return;
+    setFiles((prev) => {
+      const audioItems = prev.filter((f) => f.kind === "audio");
+      const fromIdx = audioItems.findIndex((f) => f.path === fromPath);
+      const toIdx = audioItems.findIndex((f) => f.path === toPath);
+      if (fromIdx === -1 || toIdx === -1) return prev;
+      const reordered = [...audioItems];
+      const [moved] = reordered.splice(fromIdx, 1);
+      reordered.splice(toIdx, 0, moved);
+      let cursor = 0;
+      return prev.map((f) => (f.kind === "audio" ? reordered[cursor++] : f));
+    });
+  }, []);
+
   const clearAll = useCallback(() => {
     setFolder(null);
     setFiles([]);
@@ -173,6 +208,7 @@ export function useWorkspaceFiles() {
     baseNotes,
     docs,
     scanning,
+    isDragging,
     scanError,
     chooseFolder,
     chooseFiles,
@@ -181,6 +217,7 @@ export function useWorkspaceFiles() {
     toggleDocRole,
     moveFilesToKind,
     moveAudio,
+    reorderAudio,
     clearAll,
   };
 }

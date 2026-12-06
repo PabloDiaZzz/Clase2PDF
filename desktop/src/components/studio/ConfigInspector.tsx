@@ -3,7 +3,53 @@ import { useState } from "react";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { cn } from "@/lib/cn";
 import { pickFolder } from "@/services/engine.api";
-import { AVAILABLE_MODELS, type ExportFormat, type OutputMode } from "@/types/pipeline.types";
+import {
+  AVAILABLE_MODELS,
+  type ExportFormat,
+  type OutputMode,
+  type QualityPreset,
+} from "@/types/pipeline.types";
+
+const PRESET_PATCHES: Record<Exclude<QualityPreset, "custom">, Partial<StudioOptions>> = {
+  fast: {
+    chunkMinutes: 45,
+    trimSilence: true,
+    noDecisions: false,
+    qualityJudge: false,
+    disambiguateTerms: false,
+    filterFiller: true,
+    extractNotices: false,
+  },
+  balanced: {
+    chunkMinutes: 30,
+    trimSilence: true,
+    noDecisions: false,
+    qualityJudge: true,
+    disambiguateTerms: true,
+    filterFiller: true,
+    extractNotices: true,
+  },
+  max: {
+    chunkMinutes: 15,
+    trimSilence: false,
+    noDecisions: true,
+    qualityJudge: true,
+    disambiguateTerms: true,
+    filterFiller: false,
+    extractNotices: true,
+  },
+};
+
+function detectPreset(options: StudioOptions): QualityPreset {
+  for (const id of ["fast", "balanced", "max"] as const) {
+    const patch = PRESET_PATCHES[id];
+    const matches = (Object.keys(patch) as Array<keyof typeof patch>).every(
+      (k) => options[k] === patch[k],
+    );
+    if (matches) return id;
+  }
+  return "custom";
+}
 
 export interface StudioOptions {
   mode: OutputMode;
@@ -33,6 +79,7 @@ interface ConfigInspectorProps {
 
 export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const activePreset = detectPreset(options);
 
   const handlePickOutputDir = async () => {
     const dir = await pickFolder("Elegir carpeta de destino para los PDF");
@@ -216,6 +263,50 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
         ) : null}
       </div>
 
+      <div>
+        <div className="mb-2 flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5">
+            <span className="text-sm font-semibold text-ink dark:text-ink-dark">Nivel de detalle</span>
+            <InfoTip
+              label="Presets de procesamiento"
+              what="Rápido prioriza velocidad y menor uso de cuota; Equilibrado es el recomendado; Máximo detalle usa bloques cortos sin recortar ni omitir material."
+              when="Usa Equilibrado por defecto o cambia en 1 clic según la dificultad de la clase."
+            />
+          </div>
+          {activePreset === "custom" ? (
+            <span className="rounded-sm bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary dark:bg-primary-dark/15 dark:text-primary-dark">
+              Personalizado
+            </span>
+          ) : null}
+        </div>
+        <div className="grid grid-cols-3 gap-1 rounded-md border border-border bg-surface p-1 dark:border-border-dark dark:bg-surface-dark">
+          {(
+            [
+              { id: "fast", label: "Rápido" },
+              { id: "balanced", label: "Equilibrado" },
+              { id: "max", label: "Máximo" },
+            ] as const
+          ).map((preset) => {
+            const active = activePreset === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => onChange(PRESET_PATCHES[preset.id])}
+                className={cn(
+                  "rounded-sm px-2 py-1.5 text-xs font-medium transition-colors",
+                  active
+                    ? "bg-surface-elevated text-primary shadow-xs dark:bg-surface-elevated-dark dark:text-primary-dark"
+                    : "text-ink-muted hover:text-ink dark:text-ink-muted-dark dark:hover:text-ink-dark",
+                )}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="border-t border-border pt-3 dark:border-border-dark">
         <button
           type="button"
@@ -223,7 +314,7 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
           className="flex w-full items-center justify-between text-sm font-medium text-ink dark:text-ink-dark"
           aria-expanded={advancedOpen}
         >
-          <span>Opciones avanzadas</span>
+          <span>Modo experto</span>
           <ChevronDown
             className={cn("h-4 w-4 transition-transform", advancedOpen && "rotate-180")}
             aria-hidden="true"

@@ -3,8 +3,8 @@ mod engine;
 use engine::{
     add_api_key, add_history_entry, append_session_log, cancel_pipeline, clear_error_log,
     clear_history, clear_session_log, delete_api, delete_history_entry, list_apis, load_history,
-    probe_audio_estimate, read_error_log, read_session_log, read_text_file, render_markdown,
-    run_pipeline, scan_paths, test_apis, write_text_file, ActiveProcess,
+    probe_audio_estimate, read_error_log, read_pdf_bytes, read_session_log, read_text_file,
+    render_markdown, run_pipeline, scan_paths, test_apis, write_text_file, ActiveProcess,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -41,6 +41,7 @@ pub fn run() {
             clear_history,
             read_text_file,
             write_text_file,
+            read_pdf_bytes,
             render_markdown,
         ])
         .run(tauri::generate_context!())

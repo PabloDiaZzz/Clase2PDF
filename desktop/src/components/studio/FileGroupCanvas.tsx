@@ -1,18 +1,31 @@
-import { ArrowDown, ArrowLeftRight, ArrowUp, FileAudio, FileText, GripVertical, NotebookPen, Plus, X } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  FileAudio,
+  FileText,
+  GripVertical,
+  NotebookPen,
+  Plus,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { cn } from "@/lib/cn";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, formatDuration } from "@/lib/format";
 import type { DroppedFile, FileKind } from "@/types/pipeline.types";
 
 interface FileGroupCanvasProps {
   audios: DroppedFile[];
   baseNotes: DroppedFile[];
   docs: DroppedFile[];
+  audioDurations?: Record<string, number>;
   onAddByKind: (kind: FileKind) => void;
   onRemove: (path: string) => void;
   onMoveMany: (paths: string[], targetKind: "base_notes" | "doc") => void;
   onMoveAudio?: (path: string, direction: "up" | "down") => void;
+  onReorderAudio?: (fromPath: string, toPath: string) => void;
 }
 
 interface MarqueeBox {
@@ -26,14 +39,18 @@ export function FileGroupCanvas({
   audios,
   baseNotes,
   docs,
+  audioDurations,
   onAddByKind,
   onRemove,
   onMoveMany,
   onMoveAudio,
+  onReorderAudio,
 }: FileGroupCanvasProps) {
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [dragPaths, setDragPaths] = useState<string[]>([]);
   const [dropTarget, setDropTarget] = useState<"base_notes" | "doc" | null>(null);
+  const [dragAudioPath, setDragAudioPath] = useState<string | null>(null);
+  const [dragOverAudioPath, setDragOverAudioPath] = useState<string | null>(null);
   const [marquee, setMarquee] = useState<MarqueeBox | null>(null);
 
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -151,8 +168,19 @@ export function FileGroupCanvas({
     },
   ];
 
+  const missingAudio = audios.length === 0 && (baseNotes.length > 0 || docs.length > 0);
+
   return (
     <div className="flex flex-col gap-3">
+      {missingAudio ? (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs font-medium text-warning"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>Falta al menos un audio de clase para poder procesar este lote.</span>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted dark:text-ink-muted-dark">
         <span>
           {selectedPaths.length > 0
@@ -270,12 +298,15 @@ export function FileGroupCanvas({
                 <div className="grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-2">
                   {grp.items.map((item, idx) => {
                     const isDoc = item.kind !== "audio";
+                    const canDragAudio = !isDoc && Boolean(onReorderAudio) && grp.items.length > 1;
                     const isSelected = isDoc && selectedSet.has(item.path);
+                    const isAudioDropHot = !isDoc && dragAudioPath && dragAudioPath !== item.path && dragOverAudioPath === item.path;
+                    const durSec = !isDoc ? audioDurations?.[item.path] : undefined;
                     return (
                       <div
                         key={item.path}
                         data-doc-path={isDoc ? item.path : undefined}
-                        draggable={isDoc}
+                        draggable={isDoc || canDragAudio}
                         onClick={
                           isDoc
                             ? (ev) => {
@@ -303,6 +334,40 @@ export function FileGroupCanvas({
                                 ev.dataTransfer.effectAllowed = "move";
                                 ev.dataTransfer.setData("text/plain", item.path);
                               }
+                            : canDragAudio
+                              ? (ev) => {
+                                  setDragAudioPath(item.path);
+                                  ev.dataTransfer.effectAllowed = "move";
+                                  ev.dataTransfer.setData("text/plain", item.path);
+                                }
+                              : undefined
+                        }
+                        onDragOver={
+                          canDragAudio
+                            ? (ev) => {
+                                if (!dragAudioPath || dragAudioPath === item.path) return;
+                                ev.preventDefault();
+                                setDragOverAudioPath(item.path);
+                              }
+                            : undefined
+                        }
+                        onDragLeave={
+                          canDragAudio
+                            ? () => {
+                                setDragOverAudioPath((cur) => (cur === item.path ? null : cur));
+                              }
+                            : undefined
+                        }
+                        onDrop={
+                          canDragAudio
+                            ? (ev) => {
+                                ev.preventDefault();
+                                if (dragAudioPath && dragAudioPath !== item.path) {
+                                  onReorderAudio?.(dragAudioPath, item.path);
+                                }
+                                setDragAudioPath(null);
+                                setDragOverAudioPath(null);
+                              }
                             : undefined
                         }
                         onDragEnd={
@@ -311,18 +376,24 @@ export function FileGroupCanvas({
                                 setDragPaths([]);
                                 setDropTarget(null);
                               }
-                            : undefined
+                            : canDragAudio
+                              ? () => {
+                                  setDragAudioPath(null);
+                                  setDragOverAudioPath(null);
+                                }
+                              : undefined
                         }
                         title={item.path}
                         className={cn(
                           "flex items-center justify-between gap-2 rounded-md border border-border bg-surface-elevated px-2.5 py-1.5 text-xs dark:border-border-dark dark:bg-surface-elevated-dark",
-                          isDoc && "cursor-grab active:cursor-grabbing",
+                          (isDoc || canDragAudio) && "cursor-grab active:cursor-grabbing",
                           isSelected &&
                             "border-primary bg-primary/10 dark:border-primary-dark dark:bg-primary-dark/15",
+                          isAudioDropHot && "ring-2 ring-primary dark:ring-primary-dark",
                         )}
                       >
                         <div className="flex min-w-0 items-center gap-1.5">
-                          {isDoc ? (
+                          {isDoc || canDragAudio ? (
                             <GripVertical
                               className="h-3.5 w-3.5 shrink-0 text-ink-muted/70 dark:text-ink-muted-dark/70"
                               aria-hidden="true"
@@ -331,6 +402,11 @@ export function FileGroupCanvas({
                           <span className="truncate font-medium text-ink dark:text-ink-dark">{item.name}</span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
+                          {durSec && durSec > 0 ? (
+                            <span className="rounded-sm bg-primary/10 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-primary dark:bg-primary-dark/15 dark:text-primary-dark">
+                              {formatDuration(durSec)}
+                            </span>
+                          ) : null}
                           {item.sizeBytes !== undefined ? (
                             <span className="font-mono text-[11px] tabular-nums text-ink-muted dark:text-ink-muted-dark">
                               {formatBytes(item.sizeBytes)}

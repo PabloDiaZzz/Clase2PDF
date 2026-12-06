@@ -1,8 +1,10 @@
-import { AlertTriangle, BarChart3, Check, Square } from "lucide-react";
-import { useState } from "react";
+import { Activity, AlertTriangle, ChevronDown, Square } from "lucide-react";
+import { useEffect, useState } from "react";
+import { PhaseStepper } from "@/components/progress/PhaseStepper";
 import { ResultSummary } from "@/components/progress/ResultSummary";
 import { StageTable } from "@/components/progress/StageTable";
 import type { RunStatus } from "@/hooks/usePipelineRun";
+import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/format";
 import type { PipelineErrorPayload, PipelineResultData, PipelineRowState } from "@/types/pipeline.types";
 
@@ -13,13 +15,14 @@ interface RunProgressViewProps {
   completed: number;
   total: number;
   elapsedSec: number;
+  estimatedTotalSec?: number;
   result: PipelineResultData | null;
   error: PipelineErrorPayload | null;
   onCancel: () => void;
   onBackToStudio: () => void;
   onOpenLogs: () => void;
   onEditMarkdown?: () => void;
-  onSendTelemetry?: () => Promise<void>;
+  onPreview?: (paths: string[]) => void;
 }
 
 export function RunProgressView({
@@ -29,39 +32,47 @@ export function RunProgressView({
   completed,
   total,
   elapsedSec,
+  estimatedTotalSec,
   result,
   error,
   onCancel,
   onBackToStudio,
   onOpenLogs,
   onEditMarkdown,
-  onSendTelemetry,
+  onPreview,
 }: RunProgressViewProps) {
-  const [sendingStats, setSendingStats] = useState(false);
-  const [statsSent, setStatsSent] = useState(false);
-  const [statsError, setStatsError] = useState<string | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+
+  useEffect(() => {
+    if (status === "error") {
+      setDetailsOpen(true);
+    } else if (status === "running" && elapsedSec <= 1) {
+      setDetailsOpen(false);
+    }
+  }, [elapsedSec, status]);
+
   const pct = status === "done" ? 100 : Math.min(100, Math.round((completed / Math.max(1, total)) * 100));
 
-  const handleSendStats = async () => {
-    if (!onSendTelemetry || sendingStats || statsSent) return;
-    setSendingStats(true);
-    setStatsError(null);
-    try {
-      await onSendTelemetry();
-      setStatsSent(true);
-    } catch (err) {
-      setStatsError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSendingStats(false);
+  const remainingSec = (() => {
+    if (status !== "running") return null;
+    const fromPct = pct >= 15 && pct < 100 ? Math.max(0, Math.round((elapsedSec * (100 - pct)) / pct)) : null;
+    const fromEst =
+      estimatedTotalSec && estimatedTotalSec > 0 ? Math.max(0, Math.round(estimatedTotalSec - elapsedSec)) : null;
+    if (fromPct !== null && fromEst !== null) {
+      return Math.round(fromPct * 0.6 + fromEst * 0.4);
     }
-  };
+    return fromPct ?? fromEst;
+  })();
 
   if (status === "idle") {
     return (
       <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-primary/10 text-primary dark:bg-primary-dark/15 dark:text-primary-dark">
+          <Activity className="h-5 w-5" aria-hidden="true" />
+        </div>
         <p className="text-base font-semibold text-ink dark:text-ink-dark">No hay ningún proceso en curso</p>
-        <p className="mt-1 text-sm text-ink-muted dark:text-ink-muted-dark">
-          Añade tus audios y documentos en Estudio para generar apuntes o transcripciones.
+        <p className="mt-1 max-w-md text-sm text-ink-muted dark:text-ink-muted-dark">
+          Añade tus audios y documentos en Estudio para seguir aquí cada fase en tiempo real.
         </p>
         <button
           type="button"
@@ -82,6 +93,7 @@ export function RunProgressView({
             <h2 className="text-base font-semibold text-ink dark:text-ink-dark">{description}</h2>
             <p className="mt-0.5 font-mono text-xs tabular-nums text-ink-muted dark:text-ink-muted-dark">
               {pct}% · Tiempo transcurrido: {formatDuration(elapsedSec)}
+              {remainingSec !== null ? ` · Restante aprox.: ~${formatDuration(remainingSec)}` : ""}
             </p>
           </div>
 
@@ -109,6 +121,8 @@ export function RunProgressView({
         </div>
       </header>
 
+      <PhaseStepper status={status} rows={rows} description={description} />
+
       {error ? (
         <div
           role="alert"
@@ -134,21 +148,9 @@ export function RunProgressView({
                   onClick={onOpenLogs}
                   className="rounded-md border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface dark:border-border-dark dark:bg-surface-elevated-dark dark:text-ink-dark"
                 >
-                  Ver diagnóstico
+                  Ver diagnóstico / Reportar fallo
                 </button>
-                {onSendTelemetry ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleSendStats()}
-                    disabled={sendingStats || statsSent}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-60 dark:bg-primary-dark"
-                  >
-                    {statsSent ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />}
-                    {statsSent ? "Estadísticas enviadas" : sendingStats ? "Enviando…" : "Enviar estadísticas anónimas"}
-                  </button>
-                ) : null}
               </div>
-              {statsError ? <p className="mt-2 text-xs text-danger">{statsError}</p> : null}
             </div>
           </div>
         </div>
@@ -159,11 +161,31 @@ export function RunProgressView({
           result={result}
           onNewClass={onBackToStudio}
           onEditMarkdown={onEditMarkdown}
-          onSendTelemetry={onSendTelemetry}
+          onPreview={onPreview}
         />
       ) : null}
 
-      <StageTable rows={rows} />
+      {rows.length > 0 ? (
+        <section className="rounded-lg border border-border bg-surface-elevated dark:border-border-dark dark:bg-surface-elevated-dark">
+          <button
+            type="button"
+            onClick={() => setDetailsOpen((v) => !v)}
+            aria-expanded={detailsOpen}
+            className="flex w-full items-center justify-between px-4 py-2.5 text-xs font-semibold text-ink-muted hover:text-ink dark:text-ink-muted-dark dark:hover:text-ink-dark"
+          >
+            <span>Detalle técnico por bloque ({rows.length})</span>
+            <ChevronDown
+              className={cn("h-4 w-4 transition-transform", detailsOpen && "rotate-180")}
+              aria-hidden="true"
+            />
+          </button>
+          {detailsOpen ? (
+            <div className="border-t border-border dark:border-border-dark">
+              <StageTable rows={rows} />
+            </div>
+          ) : null}
+        </section>
+      ) : null}
     </div>
   );
 }

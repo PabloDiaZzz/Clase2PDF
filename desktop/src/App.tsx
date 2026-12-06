@@ -5,13 +5,17 @@ import { ApiKeysView } from "@/components/keys/ApiKeysView";
 import { NavRail } from "@/components/layout/NavRail";
 import { UpdateBanner } from "@/components/layout/UpdateBanner";
 import { ErrorLogView } from "@/components/logs/ErrorLogView";
+import { DocumentPreviewModal } from "@/components/preview/DocumentPreviewModal";
 import { RunProgressView } from "@/components/progress/RunProgressView";
 import { ActionFooter } from "@/components/studio/ActionFooter";
 import { ConfigInspector, type StudioOptions } from "@/components/studio/ConfigInspector";
+import { DropOverlay } from "@/components/studio/DropOverlay";
 import { DropZone, type StudioLayoutMode } from "@/components/studio/DropZone";
 import { FileGroupCanvas } from "@/components/studio/FileGroupCanvas";
 import { FileTableView } from "@/components/studio/FileTableView";
 import { QueuePanel } from "@/components/studio/QueuePanel";
+import { StudioStepper } from "@/components/studio/StudioStepper";
+import { ToastStack } from "@/components/ui/ToastStack";
 import { useApiKeys } from "@/hooks/useApiKeys";
 import { useAudioEstimate } from "@/hooks/useAudioEstimate";
 import { useErrorLog } from "@/hooks/useErrorLog";
@@ -19,6 +23,7 @@ import { useHistory } from "@/hooks/useHistory";
 import { useJobQueue } from "@/hooks/useJobQueue";
 import { usePipelineRun } from "@/hooks/usePipelineRun";
 import { useTheme } from "@/hooks/useTheme";
+import { useToast } from "@/hooks/useToast";
 import { useUpdater } from "@/hooks/useUpdater";
 import { useWorkspaceFiles } from "@/hooks/useWorkspaceFiles";
 import { basename } from "@/lib/format";
@@ -50,8 +55,9 @@ const DEFAULT_OPTIONS: StudioOptions = {
 
 export function App() {
   const { theme, toggleTheme } = useTheme();
+  const { toasts, push: pushToast, dismiss: dismissToast } = useToast();
   const apiKeys = useApiKeys();
-  const workspace = useWorkspaceFiles();
+  const workspace = useWorkspaceFiles((msg, tone) => pushToast(msg, tone ?? "info"));
   const pipeline = usePipelineRun();
   const updater = useUpdater();
   const history = useHistory();
@@ -60,11 +66,16 @@ export function App() {
   const [activeView, setActiveView] = useState<AppView>("studio");
   const [studioLayout, setStudioLayout] = useState<StudioLayoutMode>("nodes");
   const [options, setOptions] = useState<StudioOptions>(DEFAULT_OPTIONS);
+  const [estimatedTotalSec, setEstimatedTotalSec] = useState<number | undefined>(undefined);
   const [editorState, setEditorState] = useState<{
     open: boolean;
     mdPaths: string[];
     outputDir: string;
   }>({ open: false, mdPaths: [], outputDir: "" });
+  const [previewState, setPreviewState] = useState<{
+    open: boolean;
+    paths: string[];
+  }>({ open: false, paths: [] });
 
   const errorLog = useErrorLog(activeView === "logs");
   const audioPaths = useMemo(() => workspace.audios.map((a) => a.path), [workspace.audios]);
@@ -110,9 +121,14 @@ export function App() {
   }, [options, workspace.audios, workspace.baseNotes, workspace.docs, workspace.folder]);
 
   const handleStartPipeline = useCallback(() => {
+    setEstimatedTotalSec(
+      audioEstimate.estimate && audioEstimate.estimate.estimatedMinutes > 0
+        ? audioEstimate.estimate.estimatedMinutes * 60
+        : undefined,
+    );
     setActiveView("progress");
     void pipeline.start(buildRunConfig());
-  }, [buildRunConfig, pipeline]);
+  }, [audioEstimate.estimate, buildRunConfig, pipeline]);
 
   const handleEnqueue = useCallback(() => {
     const label = workspace.folder
@@ -122,37 +138,18 @@ export function App() {
         : "Clase";
     queue.enqueue(label, buildRunConfig());
     workspace.clearAll();
-  }, [buildRunConfig, queue, workspace]);
+    pushToast(`"${label}" añadido a la cola.`, "info");
+  }, [buildRunConfig, pushToast, queue, workspace]);
 
   const handleRunQueue = useCallback(() => {
     const next = queue.nextPending;
     if (!next || pipeline.status === "running") return;
+    setEstimatedTotalSec(undefined);
     queue.setQueueRunning(true);
     queue.markRunning(next.id);
     setActiveView("progress");
     void pipeline.start(next.config);
   }, [pipeline, queue]);
-
-  const handleSendTelemetry = useCallback(async () => {
-    const [errLog, sessLog] = await Promise.all([readErrorLog(), readSessionLog()]);
-    const hasErr = (errLog.exists && errLog.content.trim().length > 0) || pipeline.status === "error";
-    const combined = [
-      sessLog.content.trim(),
-      errLog.exists && errLog.content.trim() ? `\n--- last_error.log ---\n${errLog.content.trim()}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-    await sendAnonymousTelemetry({
-      version: pkgJson.version,
-      hasError: hasErr,
-      summary: {
-        ...(pipeline.result?.telemetry ?? {}),
-        status: pipeline.status,
-        errorCode: pipeline.error?.code ?? null,
-      },
-      sessionLog: combined,
-    });
-  }, [pipeline.error?.code, pipeline.result?.telemetry, pipeline.status]);
 
   const { addEntry: addHistoryEntry } = history;
   const { refresh: refreshErrorLog } = errorLog;
@@ -174,6 +171,7 @@ export function App() {
     }
     if (pipelineStatus === "error" && !autoReportedErrorRef.current) {
       autoReportedErrorRef.current = true;
+      pushToast(pipelineError?.message || "Error al procesar la clase.", "error");
       void (async () => {
         try {
           const [errLog, sessLog] = await Promise.all([readErrorLog(), readSessionLog()]);
@@ -210,6 +208,7 @@ export function App() {
       const key = `${res.pdf}|${outputs.join(",")}|${res.elapsed_sec}`;
       if (lastSavedResultRef.current !== key) {
         lastSavedResultRef.current = key;
+        pushToast("Clase procesada correctamente.", "success");
         const firstOut = outputs[0] ?? res.pdf;
         void addHistoryEntry({
           id: `${Date.now()}`,
@@ -243,9 +242,44 @@ export function App() {
     pipelineError,
     pipelineResult,
     pipelineStatus,
+    pushToast,
     queueRunning,
     refreshErrorLog,
     setQueueRunning,
+  ]);
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+        if (activeView !== "studio" || editorState.open || previewState.open) return;
+        ev.preventDefault();
+        if (pipelineStatus === "running") {
+          pushToast("Ya hay un proceso en ejecución.", "info");
+          return;
+        }
+        if (apiKeys.keys.length === 0) {
+          pushToast("Añade una clave API antes de procesar.", "warning");
+          setActiveView("keys");
+          return;
+        }
+        if (workspace.audios.length === 0) {
+          pushToast("Añade al menos un audio de clase.", "warning");
+          return;
+        }
+        handleStartPipeline();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    activeView,
+    apiKeys.keys.length,
+    editorState.open,
+    handleStartPipeline,
+    pipelineStatus,
+    previewState.open,
+    pushToast,
+    workspace.audios.length,
   ]);
 
   useEffect(() => {
@@ -296,6 +330,14 @@ export function App() {
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
                 <div className="flex-1 p-5 lg:min-h-0 lg:overflow-y-auto">
                   <div className="mx-auto flex max-w-3xl flex-col gap-4">
+                    <StudioStepper
+                      audioCount={workspace.audios.length}
+                      docCount={workspace.docs.length + workspace.baseNotes.length}
+                      hasKeys={apiKeys.keys.length > 0}
+                      isRunning={pipeline.status === "running"}
+                      onGoToKeys={() => setActiveView("keys")}
+                    />
+
                     <DropZone
                       hasFiles={workspace.files.length > 0}
                       folder={workspace.folder}
@@ -328,17 +370,21 @@ export function App() {
                           audios={workspace.audios}
                           baseNotes={workspace.baseNotes}
                           docs={workspace.docs}
+                          audioDurations={audioEstimate.estimate?.durations}
                           onAddByKind={(kind) => void workspace.chooseFilesForKind(kind)}
                           onRemove={workspace.removeFile}
                           onMoveMany={workspace.moveFilesToKind}
                           onMoveAudio={workspace.moveAudio}
+                          onReorderAudio={workspace.reorderAudio}
                         />
                       ) : (
                         <FileTableView
                           files={workspace.files}
+                          audioDurations={audioEstimate.estimate?.durations}
                           onAddByKind={(kind) => void workspace.chooseFilesForKind(kind)}
                           onToggleDocRole={workspace.toggleDocRole}
                           onRemove={workspace.removeFile}
+                          onMoveAudio={workspace.moveAudio}
                         />
                       )
                     ) : null}
@@ -369,6 +415,7 @@ export function App() {
                 completed={pipeline.completed}
                 total={pipeline.total}
                 elapsedSec={pipeline.elapsedSec}
+                estimatedTotalSec={estimatedTotalSec}
                 result={pipeline.result}
                 error={pipeline.error}
                 onCancel={() => {
@@ -387,7 +434,7 @@ export function App() {
                         })
                     : undefined
                 }
-                onSendTelemetry={handleSendTelemetry}
+                onPreview={(paths) => setPreviewState({ open: true, paths })}
               />
             </div>
           ) : activeView === "history" ? (
@@ -402,6 +449,17 @@ export function App() {
                     outputDir: entry.outputDir,
                   })
                 }
+                onPreview={(entry) => {
+                  const combined = [
+                    ...entry.outputs.filter((p) => {
+                      const low = p.toLowerCase();
+                      return low.endsWith(".pdf") || low.endsWith(".md");
+                    }),
+                    ...entry.markdowns,
+                  ].filter((p, idx, arr) => arr.indexOf(p) === idx);
+                  setPreviewState({ open: true, paths: combined });
+                }}
+                onGoToStudio={() => setActiveView("studio")}
                 onDelete={history.removeEntry}
                 onClearAll={history.clearAll}
               />
@@ -443,6 +501,19 @@ export function App() {
         outputDir={editorState.outputDir}
         onClose={() => setEditorState((prev) => ({ ...prev, open: false }))}
       />
+
+      <DocumentPreviewModal
+        open={previewState.open}
+        paths={previewState.paths}
+        onClose={() => setPreviewState((prev) => ({ ...prev, open: false }))}
+        onEditMarkdown={(mdPath) => {
+          const dir = mdPath.replace(/[\\/][^\\/]+$/, "");
+          setEditorState({ open: true, mdPaths: [mdPath], outputDir: dir });
+        }}
+      />
+
+      <DropOverlay visible={workspace.isDragging} />
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
@@ -88,6 +89,7 @@ pub struct AudioEstimate {
     pub total_duration_sec: f64,
     pub estimated_chunks: u32,
     pub estimated_minutes: u32,
+    pub durations: HashMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1303,6 +1305,7 @@ pub async fn probe_audio_estimate(
             total_duration_sec: 0.0,
             estimated_chunks: 0,
             estimated_minutes: 0,
+            durations: HashMap::new(),
         });
     }
 
@@ -1327,19 +1330,22 @@ pub async fn probe_audio_estimate(
                 cmd.creation_flags(CREATE_NO_WINDOW);
             }
             let Ok(out) = cmd.output().await else {
-                return 0.0_f64;
+                return (p, 0.0_f64);
             };
             let txt = String::from_utf8_lossy(&out.stdout);
-            txt.trim().parse::<f64>().unwrap_or(0.0).max(0.0)
+            let dur = txt.trim().parse::<f64>().unwrap_or(0.0).max(0.0);
+            (p, dur)
         }));
     }
 
     let mut total_sec = 0.0_f64;
     let mut file_count = 0_u32;
+    let mut durations = HashMap::new();
     for handle in tasks {
         file_count += 1;
-        if let Ok(dur) = handle.await {
+        if let Ok((path, dur)) = handle.await {
             total_sec += dur;
+            durations.insert(path, (dur * 10.0).round() / 10.0);
         }
     }
 
@@ -1359,6 +1365,7 @@ pub async fn probe_audio_estimate(
         total_duration_sec: (total_sec * 10.0).round() / 10.0,
         estimated_chunks,
         estimated_minutes,
+        durations,
     })
 }
 
@@ -1431,6 +1438,24 @@ pub async fn clear_history() -> Result<(), String> {
         std::fs::remove_file(path).map_err(|e| format!("No se pudo borrar history.json: {e}"))?;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn read_pdf_bytes(path: String) -> Result<Vec<u8>, String> {
+    let p = PathBuf::from(&path);
+    let ext_ok = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("pdf"))
+        .unwrap_or(false);
+    if !ext_ok {
+        return Err("Solo se permite previsualizar archivos .pdf.".to_string());
+    }
+    let meta = std::fs::metadata(&p).map_err(|e| format!("No se pudo acceder al PDF: {e}"))?;
+    if meta.len() > 30 * 1024 * 1024 {
+        return Err("El PDF supera 30 MB; ábrelo con el visor del sistema.".to_string());
+    }
+    std::fs::read(&p).map_err(|e| format!("No se pudo leer el PDF: {e}"))
 }
 
 #[tauri::command]

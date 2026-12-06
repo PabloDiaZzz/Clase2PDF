@@ -275,10 +275,52 @@ export async function subscribePipelineEvents(handlers: {
   };
 }
 
-export async function subscribeFileDrop(onDrop: (paths: string[]) => void): Promise<() => void> {
-  if (!isTauriRuntime()) return () => {};
+export async function subscribeFileDrop(
+  onDrop: (paths: string[]) => void,
+  onDragState?: (dragging: boolean) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    let depth = 0;
+    const handleEnter = (ev: DragEvent) => {
+      if (!ev.dataTransfer?.types?.includes("Files")) return;
+      ev.preventDefault();
+      depth += 1;
+      onDragState?.(true);
+    };
+    const handleOver = (ev: DragEvent) => {
+      if (!ev.dataTransfer?.types?.includes("Files")) return;
+      ev.preventDefault();
+    };
+    const handleLeave = (ev: DragEvent) => {
+      if (!ev.dataTransfer?.types?.includes("Files")) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) onDragState?.(false);
+    };
+    const handleDrop = (ev: DragEvent) => {
+      if (!ev.dataTransfer?.types?.includes("Files")) return;
+      ev.preventDefault();
+      depth = 0;
+      onDragState?.(false);
+    };
+    window.addEventListener("dragenter", handleEnter);
+    window.addEventListener("dragover", handleOver);
+    window.addEventListener("dragleave", handleLeave);
+    window.addEventListener("drop", handleDrop);
+    return () => {
+      window.removeEventListener("dragenter", handleEnter);
+      window.removeEventListener("dragover", handleOver);
+      window.removeEventListener("dragleave", handleLeave);
+      window.removeEventListener("drop", handleDrop);
+    };
+  }
   return getCurrentWebview().onDragDropEvent((event) => {
-    if (event.payload.type === "drop") {
+    const kind = event.payload.type;
+    if (kind === "enter" || kind === "over") {
+      onDragState?.(true);
+    } else if (kind === "leave") {
+      onDragState?.(false);
+    } else if (kind === "drop") {
+      onDragState?.(false);
       onDrop(event.payload.paths);
     }
   });
@@ -338,6 +380,7 @@ export async function probeAudioEstimate(
       totalDurationSec: mockSec,
       estimatedChunks: chunks,
       estimatedMinutes: Math.max(1, Math.ceil(chunks / Math.max(1, Math.min(3, keyCount)))),
+      durations: Object.fromEntries(paths.map((p) => [p, 1450])),
     };
   }
   return invoke<AudioEstimate>("probe_audio_estimate", {
@@ -406,6 +449,14 @@ export async function readTextFile(path: string): Promise<string> {
     return "# Vista previa de apuntes\n\nEdita aquí el Markdown y pulsa **Guardar y re-exportar** en la app de escritorio.";
   }
   return invoke<string>("read_text_file", { path });
+}
+
+export async function readPdfBytes(path: string): Promise<Uint8Array | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  const bytes = await invoke<number[]>("read_pdf_bytes", { path });
+  return new Uint8Array(bytes);
 }
 
 export async function writeTextFile(path: string, content: string): Promise<void> {

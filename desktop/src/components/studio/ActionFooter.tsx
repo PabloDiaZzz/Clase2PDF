@@ -86,10 +86,14 @@ export function ActionFooter({
           type="button"
           onClick={onStart}
           disabled={disabled}
+          title="Procesar clase (Ctrl+Enter)"
           className="inline-flex items-center gap-2 rounded-md bg-primary px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-45 dark:bg-primary-dark"
         >
           <Play className="h-4 w-4" aria-hidden="true" />
-          Procesar clase
+          <span>Procesar clase</span>
+          <kbd className="hidden rounded-sm bg-white/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white/90 sm:inline">
+            Ctrl+Enter
+          </kbd>
         </button>
       </div>
     </footer>

@@ -1,19 +1,28 @@
-import { ArrowLeftRight, Plus, Search, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowLeftRight, ArrowUp, Plus, Search, X } from "lucide-react";
 import { useState } from "react";
 import { cn } from "@/lib/cn";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, formatDuration } from "@/lib/format";
 import type { DroppedFile, FileKind } from "@/types/pipeline.types";
 
 interface FileTableViewProps {
   files: DroppedFile[];
+  audioDurations?: Record<string, number>;
   onAddByKind: (kind: FileKind) => void;
   onToggleDocRole: (path: string) => void;
   onRemove: (path: string) => void;
+  onMoveAudio?: (path: string, direction: "up" | "down") => void;
 }
 
 type FilterTab = "all" | FileKind;
 
-export function FileTableView({ files, onAddByKind, onToggleDocRole, onRemove }: FileTableViewProps) {
+export function FileTableView({
+  files,
+  audioDurations,
+  onAddByKind,
+  onToggleDocRole,
+  onRemove,
+  onMoveAudio,
+}: FileTableViewProps) {
   const [filter, setFilter] = useState<FilterTab>("all");
   const [query, setQuery] = useState("");
 
@@ -38,8 +47,20 @@ export function FileTableView({ files, onAddByKind, onToggleDocRole, onRemove }:
     { id: "doc", label: `Guías (${counts.doc})` },
   ];
 
+  const audiosOnly = files.filter((f) => f.kind === "audio");
+  const missingAudio = counts.audio === 0 && (counts.base_notes > 0 || counts.doc > 0);
+
   return (
     <div className="overflow-hidden rounded-lg border border-border bg-surface-elevated dark:border-border-dark dark:bg-surface-elevated-dark">
+      {missingAudio ? (
+        <div
+          role="status"
+          className="flex items-center gap-2 border-b border-warning/40 bg-warning/10 px-3.5 py-2 text-xs font-medium text-warning"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>Falta al menos un audio de clase para poder procesar este lote.</span>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2.5 dark:border-border-dark">
         <div className="flex flex-wrap items-center gap-1">
           {tabs.map((t) => (
@@ -118,16 +139,50 @@ export function FileTableView({ files, onAddByKind, onToggleDocRole, onRemove }:
                 </td>
               </tr>
             ) : (
-              visible.map((item) => (
+              visible.map((item) => {
+                const durSec = item.kind === "audio" ? audioDurations?.[item.path] : undefined;
+                const audioIdx = item.kind === "audio" ? audiosOnly.findIndex((a) => a.path === item.path) : -1;
+                return (
                 <tr key={item.path} className="hover:bg-surface/60 dark:hover:bg-surface-dark/60">
                   <td className="max-w-[260px] truncate px-4 py-2 font-medium text-ink dark:text-ink-dark" title={item.path}>
-                    {item.name}
+                    <span className="inline-flex max-w-full items-center gap-2">
+                      <span className="truncate">{item.name}</span>
+                      {durSec && durSec > 0 ? (
+                        <span className="shrink-0 rounded-sm bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-primary dark:bg-primary-dark/15 dark:text-primary-dark">
+                          {formatDuration(durSec)}
+                        </span>
+                      ) : null}
+                    </span>
                   </td>
                   <td className="px-3 py-2">
                     {item.kind === "audio" ? (
-                      <span className="inline-flex items-center rounded-sm border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-muted dark:border-border-dark dark:bg-surface-dark dark:text-ink-muted-dark">
-                        Audio
-                      </span>
+                      <div className="inline-flex items-center gap-1.5">
+                        <span className="inline-flex items-center rounded-sm border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-muted dark:border-border-dark dark:bg-surface-dark dark:text-ink-muted-dark">
+                          Audio
+                        </span>
+                        {onMoveAudio && audiosOnly.length > 1 ? (
+                          <span className="inline-flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              disabled={audioIdx <= 0}
+                              onClick={() => onMoveAudio(item.path, "up")}
+                              className="rounded-sm p-0.5 text-ink-muted hover:text-ink disabled:opacity-30 dark:text-ink-muted-dark dark:hover:text-ink-dark"
+                              aria-label={`Subir ${item.name}`}
+                            >
+                              <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={audioIdx === -1 || audioIdx >= audiosOnly.length - 1}
+                              onClick={() => onMoveAudio(item.path, "down")}
+                              className="rounded-sm p-0.5 text-ink-muted hover:text-ink disabled:opacity-30 dark:text-ink-muted-dark dark:hover:text-ink-dark"
+                              aria-label={`Bajar ${item.name}`}
+                            >
+                              <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          </span>
+                        ) : null}
+                      </div>
                     ) : (
                       <button
                         type="button"
@@ -159,7 +214,8 @@ export function FileTableView({ files, onAddByKind, onToggleDocRole, onRemove }:
                     </button>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>

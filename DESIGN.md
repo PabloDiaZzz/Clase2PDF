@@ -1,5 +1,5 @@
 ---
-version: 1.0.0
+version: 2.0.0
 name: Ink & Paper Study Workbench
 description: Calm, high-legibility desktop workbench for Clase2PDF (Tauri v2 + React 19 + Tailwind CSS v4).
 colors:
@@ -95,15 +95,19 @@ Clase2PDF convierte grabaciones largas de clase y documentos de apoyo en apuntes
 
 ## Typography
 
-- **Plus Jakarta Sans:** Tipografía principal para títulos, controles y texto. Números tabulares (`tabular-nums`) obligatorios en duraciones, porcentajes, tamaños de archivo y contadores.
-- **JetBrains Mono:** Reservada exclusivamente para rutas locales, slots/máscaras de claves API y códigos de error técnico.
+- **Plus Jakarta Sans (`@fontsource` offline):** Tipografía principal empaquetada localmente para títulos, controles y texto. Números tabulares (`tabular-nums`) obligatorios en duraciones, porcentajes, tamaños de archivo y contadores.
+- **JetBrains Mono (`@fontsource` offline):** Reservada exclusivamente para rutas locales, slots/máscaras de claves API, atajos (`Ctrl+Enter`) y códigos de error técnico.
 
 ## Layout
 
-- **Rail izquierdo fijo (`208px` en escritorio, `64px` compacto):** Marca `Clase2PDF`, 3 vistas (`Estudio`, `Progreso`, `Claves API`), selector de tema y versión.
-- **Área central flexible:** Zona de arrastre / carga y listado agrupado de audios, apuntes base y guías, o vista de progreso en vivo.
-- **Inspector derecho (`320px`):** Configuración de salida (`Apuntes` vs `Transcripción`), carpeta destino, Markdown opcional y acordeón de opciones avanzadas.
-- **Pie fijo de acción:** Resumen corto del lote actual + CTA único `Procesar clase`.
+- **Rail izquierdo fijo (`208px` en escritorio, `64px` compacto):** Marca `Clase2PDF`, 5 vistas (`Estudio`, `Progreso`, `Historial`, `Claves API`, `Registro`), comprobación manual de actualizaciones, selector de tema y versión.
+- **Estudio (flujo guiado 1. Archivos → 2. Ajustes → 3. Procesar):**
+  - Overlay a pantalla completa al arrastrar archivos o carpetas sobre la ventana (`DropOverlay`), ordenación natural automática, duración individual por audio (`ffprobe`), aviso de audio faltante, cola de lotes y reordenación manual por arrastre o teclado.
+  - **Inspector derecho (`320px`):** Selector `Apuntes` / `Transcripción`, carpeta destino, formatos (`PDF`, `Word .docx`, `Obsidian`, `Notion`), presets rápidos (`Rápido`, `Equilibrado`, `Máximo`) y acordeón `Modo experto` plegable.
+  - **Pie fijo de acción:** Resumen del lote + CTA `Procesar clase` con atajo `Ctrl+Enter`.
+- **Progreso:** Barra de progreso + ETA restante aproximado, stepper de 5 fases (`Audio → Transcripción → Triaje → Síntesis → Exportación`), resumen con vista previa/edición integrada y tabla técnica plegable por bloque.
+- **Historial y Vista Previa:** Buscador de clases, filtros por modo y fecha, y modal integrado para previsualizar PDF/Markdown o re-exportar.
+- **Claves API y Registro:** Gestión/prueba de claves Gemini, envío automático de errores de código (filtrando fallos de red/entorno) y formulario `Reportar fallo` para resultados inesperados.
 
 ## Elevation & Depth
 

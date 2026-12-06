@@ -4,11 +4,13 @@ export type OutputMode = "apuntes" | "transcripcion";
 export type FileKind = "audio" | "doc" | "base_notes";
 export type AppView = "studio" | "progress" | "history" | "keys" | "logs";
 export type ExportFormat = "pdf" | "docx" | "obsidian" | "notion";
+export type QualityPreset = "fast" | "balanced" | "max" | "custom";
 
 export interface AudioEstimate {
   totalDurationSec: number;
   estimatedChunks: number;
   estimatedMinutes: number;
+  durations?: Record<string, number>;
 }
 
 export interface ErrorLogPayload {
