@@ -336,6 +336,7 @@ jobs:
           git push origin feat
 
           gh issue comment "$ISSUE_NUM" --body "PR #${PR_NUM} verificado y mergeado en \`main\`. Nueva version publicada: \`v${NEW_VER}\` (release en curso)."
+          gh issue close "$ISSUE_NUM" --reason completed
           echo "release_tag=v${NEW_VER}" >> "$GITHUB_OUTPUT"
 
   release-desktop:
