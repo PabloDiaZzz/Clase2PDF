@@ -752,6 +752,52 @@ fn classify_file(path: &Path) -> Option<DroppedFile> {
     })
 }
 
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ia = a.chars().peekable();
+    let mut ib = b.chars().peekable();
+    loop {
+        match (ia.peek(), ib.peek()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(ca), Some(cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
+                let mut na = String::new();
+                while let Some(&c) = ia.peek() {
+                    if c.is_ascii_digit() {
+                        na.push(c);
+                        ia.next();
+                    } else {
+                        break;
+                    }
+                }
+                let mut nb = String::new();
+                while let Some(&c) = ib.peek() {
+                    if c.is_ascii_digit() {
+                        nb.push(c);
+                        ib.next();
+                    } else {
+                        break;
+                    }
+                }
+                let ta = na.trim_start_matches('0');
+                let tb = nb.trim_start_matches('0');
+                let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb)).then_with(|| na.len().cmp(&nb.len()));
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(_), Some(_)) => {
+                let ca = ia.next().unwrap().to_lowercase();
+                let cb = ib.next().unwrap().to_lowercase();
+                let ord = ca.cmp(cb);
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn scan_paths(paths: Vec<String>) -> Result<Vec<DroppedFile>, String> {
     let mut out = Vec::new();
@@ -773,7 +819,7 @@ pub async fn scan_paths(paths: Vec<String>) -> Result<Vec<DroppedFile>, String> 
             }
         }
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     Ok(out)
 }
 
@@ -902,7 +948,7 @@ pub async fn run_pipeline(
     if let Some(local_bin) = local_ffmpeg_bin_dir(&app) {
         if !has_valid_ffmpeg(&local_bin) {
             let _ = app.emit(
-                "pipeline-event",
+                "pipeline:event",
                 serde_json::json!({
                     "event": "progress",
                     "description": "Descargando FFmpeg (solo la primera vez o actualización)...",

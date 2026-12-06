@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { cancelPipeline, runPipeline, subscribePipelineEvents } from "@/services/engine.api";
 import type {
   PipelineErrorPayload,
@@ -18,6 +18,7 @@ export function usePipelineRun() {
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [result, setResult] = useState<PipelineResultData | null>(null);
   const [error, setError] = useState<PipelineErrorPayload | null>(null);
+  const totalRef = useRef<number>(1);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -38,15 +39,17 @@ export function usePipelineRun() {
             return copy;
           });
         } else {
+          const nextTotal = Math.max(1, ev.total);
+          totalRef.current = nextTotal;
           setDescription(ev.description);
           setCompleted(ev.completed);
-          setTotal(Math.max(1, ev.total));
+          setTotal(nextTotal);
         }
       },
       onDone: (res) => {
         setResult(res);
         setStatus("done");
-        setCompleted((prev) => Math.max(prev, total));
+        setCompleted((prev) => Math.max(prev, totalRef.current));
         setDescription("Terminado");
       },
       onError: (err) => {
@@ -59,7 +62,7 @@ export function usePipelineRun() {
     return () => {
       unlisten?.();
     };
-  }, [total]);
+  }, []);
 
   useEffect(() => {
     if (status !== "running") return;

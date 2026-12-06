@@ -1,4 +1,4 @@
-import { ArrowLeftRight, FileAudio, FileText, GripVertical, NotebookPen, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowUp, FileAudio, FileText, GripVertical, NotebookPen, Plus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { cn } from "@/lib/cn";
@@ -12,6 +12,7 @@ interface FileGroupCanvasProps {
   onAddByKind: (kind: FileKind) => void;
   onRemove: (path: string) => void;
   onMoveMany: (paths: string[], targetKind: "base_notes" | "doc") => void;
+  onMoveAudio?: (path: string, direction: "up" | "down") => void;
 }
 
 interface MarqueeBox {
@@ -28,6 +29,7 @@ export function FileGroupCanvas({
   onAddByKind,
   onRemove,
   onMoveMany,
+  onMoveAudio,
 }: FileGroupCanvasProps) {
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [dragPaths, setDragPaths] = useState<string[]>([]);
@@ -266,7 +268,7 @@ export function FileGroupCanvas({
                 </p>
               ) : (
                 <div className="grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-2">
-                  {grp.items.map((item) => {
+                  {grp.items.map((item, idx) => {
                     const isDoc = item.kind !== "audio";
                     const isSelected = isDoc && selectedSet.has(item.path);
                     return (
@@ -333,6 +335,36 @@ export function FileGroupCanvas({
                             <span className="font-mono text-[11px] tabular-nums text-ink-muted dark:text-ink-muted-dark">
                               {formatBytes(item.sizeBytes)}
                             </span>
+                          ) : null}
+                          {!isDoc && onMoveAudio && grp.items.length > 1 ? (
+                            <div className="flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  onMoveAudio(item.path, "up");
+                                }}
+                                className="rounded-sm p-0.5 text-ink-muted hover:bg-surface hover:text-ink disabled:opacity-30 dark:text-ink-muted-dark dark:hover:bg-surface-dark dark:hover:text-ink-dark"
+                                aria-label={`Subir ${item.name}`}
+                                title="Subir en el orden"
+                              >
+                                <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === grp.items.length - 1}
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  onMoveAudio(item.path, "down");
+                                }}
+                                className="rounded-sm p-0.5 text-ink-muted hover:bg-surface hover:text-ink disabled:opacity-30 dark:text-ink-muted-dark dark:hover:bg-surface-dark dark:hover:text-ink-dark"
+                                aria-label={`Bajar ${item.name}`}
+                                title="Bajar en el orden"
+                              >
+                                <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
                           ) : null}
                           <button
                             type="button"

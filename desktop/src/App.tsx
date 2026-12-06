@@ -154,12 +154,25 @@ export function App() {
     });
   }, [pipeline.error?.code, pipeline.result?.telemetry, pipeline.status]);
 
+  const { addEntry: addHistoryEntry } = history;
+  const { refresh: refreshErrorLog } = errorLog;
+  const {
+    activeJobId,
+    queueRunning,
+    nextPending,
+    markDone: markQueueDone,
+    markError: markQueueError,
+    markRunning: markQueueRunning,
+    setQueueRunning,
+  } = queue;
+  const { status: pipelineStatus, result: pipelineResult, error: pipelineError, start: startPipeline } = pipeline;
+
   // Refresh error/session logs, auto-report non-environment errors, and save completed runs to history.
   useEffect(() => {
-    if (pipeline.status === "running" || pipeline.status === "idle") {
+    if (pipelineStatus === "running" || pipelineStatus === "idle") {
       autoReportedErrorRef.current = false;
     }
-    if (pipeline.status === "error" && !autoReportedErrorRef.current) {
+    if (pipelineStatus === "error" && !autoReportedErrorRef.current) {
       autoReportedErrorRef.current = true;
       void (async () => {
         try {
@@ -170,14 +183,14 @@ export function App() {
           ]
             .filter(Boolean)
             .join("\n");
-          const errText = `${pipeline.error?.message ?? ""}\n${errLog.content ?? ""}`;
-          if (!isEnvironmentError(pipeline.error?.code, errText)) {
+          const errText = `${pipelineError?.message ?? ""}\n${errLog.content ?? ""}`;
+          if (!isEnvironmentError(pipelineError?.code, errText)) {
             await sendAnonymousTelemetry({
               version: pkgJson.version,
               hasError: true,
               summary: {
-                status: pipeline.status,
-                errorCode: pipeline.error?.code ?? null,
+                status: pipelineStatus,
+                errorCode: pipelineError?.code ?? null,
                 autoReported: true,
               },
               sessionLog: combined,
@@ -188,17 +201,17 @@ export function App() {
         }
       })();
     }
-    if (pipeline.status === "done" || pipeline.status === "error") {
-      void errorLog.refresh();
+    if (pipelineStatus === "done" || pipelineStatus === "error") {
+      void refreshErrorLog();
     }
-    if (pipeline.status === "done" && pipeline.result) {
-      const res = pipeline.result;
+    if (pipelineStatus === "done" && pipelineResult) {
+      const res = pipelineResult;
       const outputs = res.outputs && res.outputs.length > 0 ? res.outputs : res.pdfs;
       const key = `${res.pdf}|${outputs.join(",")}|${res.elapsed_sec}`;
       if (lastSavedResultRef.current !== key) {
         lastSavedResultRef.current = key;
         const firstOut = outputs[0] ?? res.pdf;
-        void history.addEntry({
+        void addHistoryEntry({
           id: `${Date.now()}`,
           createdAtMs: Date.now(),
           title: basename(firstOut).replace(/\.[^.]+$/, ""),
@@ -213,27 +226,37 @@ export function App() {
       }
     }
 
-    if (!queue.queueRunning || !queue.activeJobId) return;
-    if (pipeline.status === "done") {
-      queue.markDone(queue.activeJobId);
-    } else if (pipeline.status === "error") {
-      if (pipeline.error?.code === "CANCELLED") {
-        queue.setQueueRunning(false);
+    if (!queueRunning || !activeJobId) return;
+    if (pipelineStatus === "done") {
+      markQueueDone(activeJobId);
+    } else if (pipelineStatus === "error") {
+      if (pipelineError?.code === "CANCELLED") {
+        setQueueRunning(false);
       }
-      queue.markError(queue.activeJobId, pipeline.error?.message || "Error");
+      markQueueError(activeJobId, pipelineError?.message || "Error");
     }
-  }, [history, pipeline.error, pipeline.result, pipeline.status, queue]);
+  }, [
+    activeJobId,
+    addHistoryEntry,
+    markQueueDone,
+    markQueueError,
+    pipelineError,
+    pipelineResult,
+    pipelineStatus,
+    queueRunning,
+    refreshErrorLog,
+    setQueueRunning,
+  ]);
 
   useEffect(() => {
-    if (!queue.queueRunning || queue.activeJobId || pipeline.status === "running") return;
-    const next = queue.nextPending;
-    if (!next) {
-      queue.setQueueRunning(false);
+    if (!queueRunning || activeJobId || pipelineStatus === "running") return;
+    if (!nextPending) {
+      setQueueRunning(false);
       return;
     }
-    queue.markRunning(next.id);
-    void pipeline.start(next.config);
-  }, [pipeline, queue]);
+    markQueueRunning(nextPending.id);
+    void startPipeline(nextPending.config);
+  }, [activeJobId, markQueueRunning, nextPending, pipelineStatus, queueRunning, setQueueRunning, startPipeline]);
 
   const handleBackToStudio = useCallback(() => {
     if (pipeline.status !== "running") {
@@ -308,6 +331,7 @@ export function App() {
                           onAddByKind={(kind) => void workspace.chooseFilesForKind(kind)}
                           onRemove={workspace.removeFile}
                           onMoveMany={workspace.moveFilesToKind}
+                          onMoveAudio={workspace.moveAudio}
                         />
                       ) : (
                         <FileTableView

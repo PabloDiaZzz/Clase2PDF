@@ -1,4 +1,4 @@
-import { ArrowLeftRight, FileAudio, FileText, NotebookPen, X } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowUp, FileAudio, FileText, NotebookPen, X } from "lucide-react";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { formatBytes } from "@/lib/format";
 import type { DroppedFile } from "@/types/pipeline.types";
@@ -9,6 +9,7 @@ interface FileListProps {
   docs: DroppedFile[];
   onRemove: (path: string) => void;
   onToggleDocRole: (path: string) => void;
+  onMoveAudio?: (path: string, direction: "up" | "down") => void;
 }
 
 interface FileGroupProps {
@@ -20,8 +21,10 @@ interface FileGroupProps {
   icon: typeof FileAudio;
   allowRoleToggle?: boolean;
   roleToggleLabel?: string;
+  allowReorder?: boolean;
   onRemove: (path: string) => void;
   onToggleDocRole: (path: string) => void;
+  onMoveAudio?: (path: string, direction: "up" | "down") => void;
 }
 
 function FileGroup({
@@ -33,8 +36,10 @@ function FileGroup({
   icon: Icon,
   allowRoleToggle,
   roleToggleLabel,
+  allowReorder,
   onRemove,
   onToggleDocRole,
+  onMoveAudio,
 }: FileGroupProps) {
   if (items.length === 0) return null;
 
@@ -52,7 +57,7 @@ function FileGroup({
         <span className="text-xs text-ink-muted dark:text-ink-muted-dark">{subtitle}</span>
       </header>
       <ul className="divide-y divide-border dark:divide-border-dark">
-        {items.map((item) => (
+        {items.map((item, idx) => (
           <li key={item.path} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
             <div className="min-w-0 flex-1">
               <p className="truncate font-medium text-ink dark:text-ink-dark">{item.name}</p>
@@ -63,6 +68,30 @@ function FileGroup({
                 <span className="font-mono text-xs tabular-nums text-ink-muted dark:text-ink-muted-dark">
                   {formatBytes(item.sizeBytes)}
                 </span>
+              ) : null}
+              {allowReorder && onMoveAudio && items.length > 1 ? (
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => onMoveAudio(item.path, "up")}
+                    className="rounded-md p-1 text-ink-muted transition-colors hover:bg-surface hover:text-ink disabled:opacity-30 dark:text-ink-muted-dark dark:hover:bg-surface-dark dark:hover:text-ink-dark"
+                    aria-label={`Subir ${item.name}`}
+                    title="Subir en el orden"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === items.length - 1}
+                    onClick={() => onMoveAudio(item.path, "down")}
+                    className="rounded-md p-1 text-ink-muted transition-colors hover:bg-surface hover:text-ink disabled:opacity-30 dark:text-ink-muted-dark dark:hover:bg-surface-dark dark:hover:text-ink-dark"
+                    aria-label={`Bajar ${item.name}`}
+                    title="Bajar en el orden"
+                  >
+                    <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
               ) : null}
               {allowRoleToggle && roleToggleLabel ? (
                 <button
@@ -91,7 +120,7 @@ function FileGroup({
   );
 }
 
-export function FileList({ audios, baseNotes, docs, onRemove, onToggleDocRole }: FileListProps) {
+export function FileList({ audios, baseNotes, docs, onRemove, onToggleDocRole, onMoveAudio }: FileListProps) {
   return (
     <div className="flex flex-col gap-4">
       <FileGroup
@@ -101,8 +130,10 @@ export function FileList({ audios, baseNotes, docs, onRemove, onToggleDocRole }:
         tipWhen="Incluye aquí todos los audios de la sesión en el orden correcto."
         items={audios}
         icon={FileAudio}
+        allowReorder
         onRemove={onRemove}
         onToggleDocRole={onToggleDocRole}
+        onMoveAudio={onMoveAudio}
       />
       <FileGroup
         title="Apuntes base"

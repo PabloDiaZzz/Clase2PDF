@@ -288,7 +288,7 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
                   <InfoTip
                     label="Duración de bloque"
                     what="Duración máxima de cada fragmento en el que ffmpeg divide los audios largos antes de subirlos."
-                    when="Usa 10-15 min si una clase es muy densa o falla por límite de tokens; 20 min es el estándar."
+                    when="Usa 10-15 min si una clase es muy densa o falla por límite de tokens; 30 min es el estándar."
                   />
                 </div>
                 <input
@@ -297,7 +297,7 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
                   min={5}
                   max={60}
                   value={options.chunkMinutes}
-                  onChange={(e) => onChange({ chunkMinutes: Math.max(5, Math.min(60, Number(e.target.value) || 20)) })}
+                  onChange={(e) => onChange({ chunkMinutes: Math.max(5, Math.min(60, Number(e.target.value) || 30)) })}
                   className="w-full rounded-md border border-border bg-surface px-2.5 py-1.5 font-mono text-sm tabular-nums text-ink dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark"
                 />
               </div>

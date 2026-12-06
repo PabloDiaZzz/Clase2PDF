@@ -143,7 +143,7 @@ DOC_EXTS = {".pdf", ".docx"}
 OUTPUT_PREFIX = "APUNTES_"
 TRANSCRIPT_PREFIX = "TRANSCRIPCION_"
 OUTPUT_PREFIXES = (OUTPUT_PREFIX, TRANSCRIPT_PREFIX)
-CHUNK_SECONDS = 45 * 60       # 45 min por bloque (~90k tokens en Hydrogen, bajo 250k TPM)
+CHUNK_SECONDS = 30 * 60       # 30 min por bloque (~60k tokens en Hydrogen, bajo 250k TPM)
 OVERLAP_SECONDS = 15          # 15s solapamiento entre bloques
 
 FFMPEG_FILTER = (

@@ -11,6 +11,8 @@ import {
 } from "@/services/engine.api";
 import type { DroppedFile, FileKind } from "@/types/pipeline.types";
 
+const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
 export function useWorkspaceFiles() {
   const [folder, setFolder] = useState<string | null>(null);
   const [files, setFiles] = useState<DroppedFile[]>([]);
@@ -20,7 +22,8 @@ export function useWorkspaceFiles() {
   const mergeScanned = useCallback((incoming: DroppedFile[]) => {
     setFiles((prev) => {
       const byPath = new Map(prev.map((f) => [f.path, f]));
-      for (const item of incoming) {
+      const sortedIncoming = [...incoming].sort((a, b) => naturalCollator.compare(a.name, b.name));
+      for (const item of sortedIncoming) {
         if (!byPath.has(item.path)) {
           byPath.set(item.path, item);
         }
@@ -136,6 +139,23 @@ export function useWorkspaceFiles() {
     );
   }, []);
 
+  const moveAudio = useCallback((path: string, direction: "up" | "down") => {
+    setFiles((prev) => {
+      const audioIndices = prev
+        .map((f, idx) => (f.kind === "audio" ? idx : -1))
+        .filter((idx) => idx !== -1);
+      const pos = audioIndices.findIndex((idx) => prev[idx]?.path === path);
+      if (pos === -1) return prev;
+      const targetPos = direction === "up" ? pos - 1 : pos + 1;
+      if (targetPos < 0 || targetPos >= audioIndices.length) return prev;
+      const next = [...prev];
+      const i = audioIndices[pos];
+      const j = audioIndices[targetPos];
+      [next[i], next[j]] = [next[j], next[i]];
+      return next;
+    });
+  }, []);
+
   const clearAll = useCallback(() => {
     setFolder(null);
     setFiles([]);
@@ -160,6 +180,7 @@ export function useWorkspaceFiles() {
     removeFile,
     toggleDocRole,
     moveFilesToKind,
+    moveAudio,
     clearAll,
   };
 }
