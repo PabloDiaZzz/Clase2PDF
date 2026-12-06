@@ -1,6 +1,6 @@
 [package]
 name = "clase2pdf-desktop"
-version = "2.4.0"
+version = "2.4.1"
 description = "Clase2PDF desktop workbench"
 authors = ["PabloDiaZzz"]
 edition = "2021"
