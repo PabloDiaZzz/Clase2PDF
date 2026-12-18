@@ -138,6 +138,7 @@ export interface PipelineRowState {
 
 export const AVAILABLE_MODELS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "", label: "Automático (cadena recomendada)" },
+  { value: "gemini-helium", label: "Gemini Helium" },
   { value: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
   { value: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
   { value: "gemini-3.6-flash", label: "Gemini 3.6 Flash" },

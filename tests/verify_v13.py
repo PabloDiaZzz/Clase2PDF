@@ -172,7 +172,7 @@ try:
             self.files = _FakeFiles(owner)
             self.models = _FakeModels(owner, fail_set)
 
-    fail_map = {("API1", "gemini-4-hydrogen")}
+    fail_map = {("API1", "gemini-helium")}
     pool = pipeline.ClientPool(
         [(1, "AIzaSyKeyOne000000001"), (2, "AIzaSyKeyTwo000000002")],
         client_factory=lambda k: _FakeClient("API1" if "One" in k else "API2", fail_map),
@@ -188,20 +188,20 @@ try:
         file_paths=[tmp_f],
         preuploaded=(0, [_FakeFile("API1", "pre_1")]),
     )
-    assert mod1 == "gemini-4-hydrogen"
-    assert calls == [("API1", "gemini-4-hydrogen"), ("API2", "gemini-4-hydrogen")], calls
+    assert mod1 == "gemini-helium"
+    assert calls == [("API1", "gemini-helium"), ("API2", "gemini-helium")], calls
     assert pool.current_idx == 1 and uploaded_by == ["API2"] and deleted_by == [("API2", "remote_API2")]
 
-    # Next call sticks to API2 on gemini-4-hydrogen
+    # Next call sticks to API2 on gemini-helium
     calls.clear()
     resp2, mod2 = pipeline.generate_with_fallback(pool, "p2", None, "Test2", on_status=lambda m: None)
-    assert mod2 == "gemini-4-hydrogen" and calls == [("API2", "gemini-4-hydrogen")], calls
+    assert mod2 == "gemini-helium" and calls == [("API2", "gemini-helium")], calls
 
-    # When API2 also exhausts gemini-4-hydrogen, fall back to gemini-3.8-flash
+    # When API2 also exhausts gemini-helium, fall back to gemini-4-hydrogen
     calls.clear()
-    fail_map.add(("API2", "gemini-4-hydrogen"))
+    fail_map.add(("API2", "gemini-helium"))
     resp3, mod3 = pipeline.generate_with_fallback(pool, "p3", None, "Test3", on_status=lambda m: None)
-    assert mod3 == "gemini-3.8-flash" and calls == [("API2", "gemini-4-hydrogen"), ("API2", "gemini-3.8-flash")], calls
+    assert mod3 == "gemini-4-hydrogen" and calls == [("API2", "gemini-helium"), ("API2", "gemini-4-hydrogen")], calls
 
     # 2i. v1.7.0: questionary available, TRANSCRIPCION_/APUNTES_ base detection, mode prompts & hardened cleanup
     import questionary

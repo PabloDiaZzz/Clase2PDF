@@ -33,9 +33,9 @@ class _FakeModels:
 
     def generate_content(self, model, contents, config=None):
         calls.append((self.owner, model))
-        if self.mode == "503" and model == "gemini-4-hydrogen":
+        if self.mode == "503" and model == "gemini-helium":
             raise RuntimeError("503 UNAVAILABLE high demand")
-        if self.mode == "429" and self.owner == "API1" and model == "gemini-4-hydrogen":
+        if self.mode == "429" and self.owner == "API1" and model == "gemini-helium":
             raise RuntimeError("429 RESOURCE_EXHAUSTED RequestsPerDay")
         return type("Resp", (), {"text": f"ok:{self.owner}:{model}"})()
 
@@ -51,8 +51,8 @@ try:
         client_factory=lambda k: _FakeClient("API1" if "One" in k else "API2", "503"),
     )
     _, mod_503 = pipeline.generate_with_fallback(pool_503, "p", None, "503Test", on_status=lambda m: None)
-    assert mod_503 == "gemini-3.8-flash"
-    assert calls == [("API1", "gemini-4-hydrogen"), ("API1", "gemini-4-hydrogen"), ("API1", "gemini-3.8-flash")], calls
+    assert mod_503 == "gemini-4-hydrogen"
+    assert calls == [("API1", "gemini-helium"), ("API1", "gemini-helium"), ("API1", "gemini-4-hydrogen")], calls
 
     calls.clear()
     pool_429 = pipeline.ClientPool(
@@ -60,8 +60,8 @@ try:
         client_factory=lambda k: _FakeClient("API1" if "One" in k else "API2", "429"),
     )
     _, mod_429 = pipeline.generate_with_fallback(pool_429, "p", None, "429Test", on_status=lambda m: None)
-    assert mod_429 == "gemini-4-hydrogen"
-    assert calls == [("API1", "gemini-4-hydrogen"), ("API2", "gemini-4-hydrogen")], calls
+    assert mod_429 == "gemini-helium"
+    assert calls == [("API1", "gemini-helium"), ("API2", "gemini-helium")], calls
 finally:
     pipeline.call_with_retry.__defaults__ = orig_defaults
 
@@ -254,8 +254,12 @@ try:
         client_factory=lambda k: type("C", (), {"models": _RpmModels("API1" if "One" in k else "API2")})(),
     )
     _, rpm_mod = pipeline.generate_with_fallback(pool_rpm, "p", None, "RpmTest", on_status=lambda m: None)
-    assert rpm_mod == "gemini-4-hydrogen"
-    assert rpm_calls == [("API1", "gemini-4-hydrogen"), ("API2", "gemini-4-hydrogen")], rpm_calls
+    assert rpm_mod == "gemini-helium"
+    assert rpm_calls == [("API1", "gemini-helium"), ("API2", "gemini-helium")], rpm_calls
+    assert pipeline.MODELS_CHAIN[:3] == ("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash")
+    assert "gemini-3.5-flash-lite" in pipeline.MODELS_CHAIN
+    assert "gemini-helium" not in pipeline.VOCAB_MODELS_CHAIN
+    assert "gemini-helium" not in pipeline.TRIAGE_MODELS_CHAIN
 
     # 11. v1.9.2: corrupt/lock docx returns "" cleanly instead of crashing
     bad_docx = tmp_root / "~$corrupt.docx"

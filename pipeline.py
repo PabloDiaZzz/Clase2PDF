@@ -54,7 +54,7 @@ THEME = Theme(
 )
 console = Console(theme=THEME)
 
-APP_VERSION = "2.5.1"
+APP_VERSION = "2.5.2"
 
 
 def _load_genai():
@@ -157,7 +157,7 @@ FFMPEG_FILTER = (
 FFMPEG_SILENCE_TRIM = "silenceremove=stop_periods=-1:stop_duration=7:stop_threshold=-45dB:stop_silence=3"
 
 RETRY_DELAYS = (5, 10, 15, 20)
-MODELS_CHAIN = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
+MODELS_CHAIN = ("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
 VOCAB_MODELS_CHAIN = ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemma-4-31b-it", "gemma-4-26b-a4b-it")
 TRIAGE_MODELS_CHAIN = ("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-3.8-flash")
 DECISION_MODEL = "gemini-decision-1"
@@ -365,7 +365,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         default=None,
-        choices=("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
+        choices=("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
         help="Modelo principal preferido para transcripcion y sintesis",
     )
     parser.add_argument("--max-workers", type=int, default=None, metavar="N", help="Maximo de peticiones API concurrentes (1-6)")
@@ -981,7 +981,7 @@ def call_with_retry(fn, label: str, delays=RETRY_DELAYS, on_status=None, *, retr
 
 
 def _config_for_model(config, model: str):
-    if config is None or model == "gemini-4-hydrogen":
+    if config is None or model in ("gemini-helium", "gemini-4-hydrogen"):
         return config
     extra = {}
     for attr in ("max_output_tokens", "temperature"):

@@ -127,7 +127,7 @@ Detalle de cada fase:
 | `--audios FILE ...` | Lista explícita de audios a procesar (en vez de escanear la carpeta). |
 | `--docs FILE ...` | Lista explícita de documentos de contexto (`.pdf`/`.docx`). |
 | `--base-notes FILE ...` | Lista explícita de PDFs de apuntes base. |
-| `--model MODEL` | Modelo principal preferido (`gemini-4-hydrogen`, `gemini-3.8-flash`, etc.). |
+| `--model MODEL` | Modelo principal preferido (`gemini-helium`, `gemini-4-hydrogen`, `gemini-3.8-flash`, etc.). |
 | `--max-workers N` | Máximo de peticiones API en paralelo (`1`–`6`). |
 | `--chunk-minutes MIN` | Duración de cada bloque de audio en minutos (mínimo `5`, defecto `45`). |
 | `--no-decisions` | Desactiva `gemini-decision-1` en el triaje y usa el método JSON clásico. |
