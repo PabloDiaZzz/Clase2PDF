@@ -130,8 +130,8 @@ Detalle de cada fase:
 | `--model MODEL` | Modelo principal preferido (`gemini-helium`, `gemini-4-hydrogen`, `gemini-3.8-flash`, etc.). |
 | `--max-workers N` | Máximo de peticiones API en paralelo (`1`–`6`). |
 | `--chunk-minutes MIN` | Duración de cada bloque de audio en minutos (mínimo `5`, defecto `45`). |
-| `--no-decisions` | Desactiva `gemini-decision-1` en el triaje y usa el método JSON clásico. |
-| `--triage-threshold PROB` | Umbral de probabilidad (`0.01`–`0.99`, defecto `0.45`) para `gemini-decision-1`. |
+| `--no-decisions` | Desactiva `gemini-decision-2` (fallback a `gemini-decision-1`) en el triaje y usa el método JSON clásico. |
+| `--triage-threshold PROB` | Umbral de probabilidad (`0.01`–`0.99`, defecto `0.45`) para `gemini-decision-2` / `gemini-decision-1`. |
 | `--progress-jsonl` | Emite eventos de progreso en vivo (NDJSON) por `stderr` para UIs como Electron. |
 | `--no-cleanup` | Conserva la carpeta temporal `.clase_pipeline\` al terminar. |
 | `--force-retranscribe` | Borra transcripciones y temas en caché antes de ejecutar. |

@@ -54,7 +54,7 @@ THEME = Theme(
 )
 console = Console(theme=THEME)
 
-APP_VERSION = "2.5.2"
+APP_VERSION = "2.5.3"
 
 
 def _load_genai():
@@ -160,7 +160,8 @@ RETRY_DELAYS = (5, 10, 15, 20)
 MODELS_CHAIN = ("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
 VOCAB_MODELS_CHAIN = ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemma-4-31b-it", "gemma-4-26b-a4b-it")
 TRIAGE_MODELS_CHAIN = ("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-3.8-flash")
-DECISION_MODEL = "gemini-decision-1"
+DECISION_MODELS_CHAIN = ("gemini-decision-2", "gemini-decision-1")
+DECISION_MODEL = DECISION_MODELS_CHAIN[0]
 DEFAULT_TRIAGE_THRESHOLD = 0.45
 LARGE_PDF_PAGES = 25
 PDF_CHUNK_PAGES = 25
@@ -1108,47 +1109,73 @@ def decisions_with_fallback(
     label: str,
     on_status=None,
     preferred_key_idx: int | None = None,
+    models_chain: tuple[str, ...] = DECISION_MODELS_CHAIN,
 ):
-    """Evalua preguntas calibradas (0 output tokens) con gemini-decision-1 rotando APIs."""
-    candidates = pool.candidate_indices(DECISION_MODEL, preferred_idx=preferred_key_idx)
+    """Evalua preguntas calibradas (0 output tokens) con Decisions API (decision-2 -> decision-1)."""
     last_exc = None
-    for c_pos, key_idx in enumerate(candidates):
-        client = pool.get_client(key_idx)
-        decisions_api = getattr(client, "decisions", None)
-        if decisions_api is None:
-            raise RuntimeError("Cliente sin soporte para Decisions API.")
-        try:
-            res = call_with_retry(
-                lambda c=client: c.decisions.create(
-                    model=DECISION_MODEL,
-                    input=input_blocks,
-                    questions=questions,
-                ),
-                f"{label} [{DECISION_MODEL}]",
-                on_status=on_status,
-                retry_rate_limit=(c_pos + 1 >= len(candidates)),
-            )
-            if preferred_key_idx is None:
-                pool.select(key_idx)
-            return getattr(res, "answers", None) or {}
-        except Exception as exc:
-            last_exc = exc
-            kind = _classify_error(exc)
-            if kind in ("fatal", "model_not_found", "server_busy"):
-                raise
-            if kind == "auth_error":
-                pool.mark_invalid(key_idx)
-            elif kind == "quota_daily":
-                pool.mark_exhausted(key_idx, DECISION_MODEL)
-            if c_pos + 1 < len(candidates):
+    ordered_models = list(models_chain)
+    if len(ordered_models) > 1:
+        ready = [m for m in ordered_models if not pool.is_model_cooled_down(m)]
+        busy = [m for m in ordered_models if pool.is_model_cooled_down(m)]
+        ordered_models = ready + busy
+
+    for m_idx, model in enumerate(ordered_models):
+        candidates = pool.candidate_indices(model, preferred_idx=preferred_key_idx)
+        has_fallback_model = m_idx + 1 < len(ordered_models)
+        retry_delays = (3, 8) if has_fallback_model else RETRY_DELAYS
+        for c_pos, key_idx in enumerate(candidates):
+            client = pool.get_client(key_idx)
+            decisions_api = getattr(client, "decisions", None)
+            if decisions_api is None:
+                raise RuntimeError("Cliente sin soporte para Decisions API.")
+            try:
+                res = call_with_retry(
+                    lambda c=client, m=model: c.decisions.create(
+                        model=m,
+                        input=input_blocks,
+                        questions=questions,
+                    ),
+                    f"{label} [{model}]",
+                    delays=retry_delays,
+                    on_status=on_status,
+                    retry_rate_limit=(c_pos + 1 >= len(candidates)),
+                )
                 if preferred_key_idx is None:
-                    pool.select(candidates[c_pos + 1])
-                msg = "[warn]Cambiando de clave...[/]"
-                if on_status:
-                    on_status(msg)
-                else:
-                    console.print(f"  -> {label}: {msg}")
-                continue
+                    pool.select(key_idx)
+                return getattr(res, "answers", None) or {}
+            except Exception as exc:
+                last_exc = exc
+                kind = _classify_error(exc)
+                if kind == "fatal":
+                    raise
+                if kind == "server_busy":
+                    if has_fallback_model:
+                        pool.mark_model_busy(model, 120.0)
+                        _slog("api_model_cooldown", model=model, sec=120, reason="503")
+                    break
+                if kind == "model_not_found":
+                    break
+                if kind == "auth_error":
+                    pool.mark_invalid(key_idx)
+                elif kind == "quota_daily":
+                    pool.mark_exhausted(key_idx, model)
+                if c_pos + 1 < len(candidates):
+                    if preferred_key_idx is None:
+                        pool.select(candidates[c_pos + 1])
+                    msg = "[warn]Cambiando de clave...[/]"
+                    if on_status:
+                        on_status(msg)
+                    else:
+                        console.print(f"  -> {label}: {msg}")
+                    continue
+        if has_fallback_model and last_exc is not None:
+            _slog(
+                "api_model_fallback",
+                label=label,
+                from_model=model,
+                to_model=ordered_models[m_idx + 1],
+                reason=_classify_error(last_exc),
+            )
     if last_exc is not None:
         raise last_exc
     raise RuntimeError("No hay claves disponibles para Decisions API.")

@@ -413,7 +413,7 @@ try:
 
     class _FakeDecisions:
         def create(self, model, input, questions):
-            assert model == "gemini-decision-1"
+            assert model == "gemini-decision-2"
             return type("DecResp", (), {
                 "answers": {
                     "doc_0": type("Ans", (), {"noul": 0.92, "confidence": 0.92})(),
@@ -427,7 +427,7 @@ try:
     sel_dec, _, dec_models = pipeline.select_and_slice_docs(
         pool_dec, [dec_dir / "tema_ok.docx", dec_dir / "otro_tema.docx"], ["clase de bases de datos"], dec_dir, ui
     )
-    assert [p.name for p in sel_dec] == ["tema_ok.docx"] and dec_models == ["gemini-decision-1"], (sel_dec, dec_models)
+    assert [p.name for p in sel_dec] == ["tema_ok.docx"] and dec_models == ["gemini-decision-2"], (sel_dec, dec_models)
 
     class _FailDecisions:
         def create(self, **kw):

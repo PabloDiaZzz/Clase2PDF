@@ -417,7 +417,7 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
             <div className="flex items-center justify-between gap-2 text-xs text-ink dark:text-ink-dark">
               <span className="flex items-center gap-1.5">
                 <label htmlFor="decisions-checkbox" className="cursor-pointer">
-                  Usar triaje gratuito (gemini-decision-1)
+                  Usar triaje gratuito (gemini-decision-2)
                 </label>
                 <InfoTip
                   label="Triaje gratuito"
@@ -466,7 +466,7 @@ export function ConfigInspector({ options, onChange }: ConfigInspectorProps) {
                       key: "disambiguateTerms",
                       id: "disambiguate-checkbox",
                       label: "Desambiguar siglas con audio",
-                      what: "Recorta 10s de audio donde haya [inaudible] o palabras dudosas y consulta a decision-1 frente al glosario.",
+                      what: "Recorta 10s de audio donde haya [inaudible] o palabras dudosas y consulta a decision-2 (fallback a decision-1) frente al glosario.",
                       when: "Muy útil si el profesor usa muchas siglas o términos técnicos que el modelo suele confundir.",
                     },
                     {

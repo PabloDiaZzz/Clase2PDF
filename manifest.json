@@ -1,6 +1,6 @@
 {
-  "version": "2.5.2",
-  "pipeline_sha256": "817853433332aadbd72d2e68798cb08c55e60e6da34af3d821feee9b28255a76",
+  "version": "2.5.3",
+  "pipeline_sha256": "3d3ee27ab6b5691033c4d1e53be80e587f23345be756123bd9716dfb268b700f",
   "bat_sha256": "75c8a43caad3b08aa4864b3f415ac10577fa5db1c92e48b0c7c8127e990fd3ed",
   "req_hash": "c4fae9df569d1d50",
   "requirements": [
@@ -11,5 +11,5 @@
     "python-docx",
     "fpdf2"
   ],
-  "instructions_sha256": "ed670582b03015e945933810f545eb644de440c64a3f0a3315e2441a564ffbe4"
+  "instructions_sha256": "23626307c63528aa0c1a0de57437c6df50d245adcaba63de6b0747ee7595a293"
 }
